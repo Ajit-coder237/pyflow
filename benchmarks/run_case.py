@@ -68,8 +68,11 @@ def run(args):
             "groupby_mean": lambda: emp.groupby("department").agg({"salary": "mean"}).collect(engine=eng),
             "groupby_highcard": lambda: emp.groupby("name").agg(s=("salary", "sum")).count(engine=eng),
             "join_groupby": lambda: emp.join(dept, on="department").groupby("department").agg(s=("salary", "sum")).collect(engine=eng),
+            "join_filter": lambda: emp.join(dept, on="department").filter(emp["age"] > 60).count(engine=eng),
             "skew_join": lambda: skew_l.join(skew_r, on="k").count(engine=eng),
             "tiny_groupby": lambda: dept.groupby("department").agg(n=("*", "count")).count(engine=eng),
+            "sort_full": lambda: emp.select("id", "salary").sort("salary", ascending=False).count(engine=eng),
+            "sort_topn": lambda: emp.select("id", "salary").sort("salary", ascending=False).limit(20).collect(engine=eng),
         }
         fn = queries[case]
         with PeakRSS() as m:

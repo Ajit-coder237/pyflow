@@ -1,0 +1,984 @@
+[
+ {
+  "engine": "pyflow",
+  "case": "skew_join",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4,
+   "scan_split_bytes": 1000000,
+   "adaptive": false,
+   "num_partitions": 16,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 6.4422,
+  "peak_rss_mb": 163.4,
+  "startup_s": 1.358,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.001,
+    "task_wall_sum": 0.001,
+    "wall": 1.3501
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 5,
+    "task_cpu_max": 0.5938,
+    "task_cpu_sum": 2.375,
+    "task_wall_max": 0.8804,
+    "task_wall_sum": 3.2973,
+    "wall": 3.0822
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.0938,
+    "task_cpu_sum": 0.0938,
+    "task_wall_max": 0.1349,
+    "task_wall_sum": 0.1349,
+    "wall": 0.8239
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 16,
+    "task_cpu_max": 0.8594,
+    "task_cpu_sum": 1.2031,
+    "task_wall_max": 1.7582,
+    "task_wall_sum": 5.1458,
+    "wall": 2.0975,
+    "buckets": 16,
+    "strategy": "shuffle",
+    "shuffle_bytes": 15789657,
+    "skew_splits": 0,
+    "disk_shuffle_bytes": 15789657
+   }
+  ],
+  "all_seconds": [
+   6.4422
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "skew_join",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4,
+   "scan_split_bytes": 1000000,
+   "adaptive": true,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 33.6041,
+  "peak_rss_mb": 166.2,
+  "startup_s": 1.044,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0008,
+    "task_wall_sum": 0.0008,
+    "wall": 1.0392
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 5,
+    "task_cpu_max": 0.6719,
+    "task_cpu_sum": 2.7812,
+    "task_wall_max": 0.9621,
+    "task_wall_sum": 3.9566,
+    "wall": 2.7438
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.1875,
+    "task_cpu_sum": 0.1875,
+    "task_wall_max": 0.2718,
+    "task_wall_sum": 0.2718,
+    "wall": 0.6876
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 6,
+    "task_cpu_max": 0.75,
+    "task_cpu_sum": 1.6875,
+    "task_wall_max": 28.2039,
+    "task_wall_sum": 40.6053,
+    "wall": 29.0943,
+    "buckets": 64,
+    "strategy": "shuffle",
+    "shuffle_bytes": 15794106,
+    "skew_splits": 1,
+    "disk_shuffle_bytes": 15794106
+   }
+  ],
+  "all_seconds": [
+   33.6041
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_highcard",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 1,
+   "scan_split_bytes": 2000000,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 70.4101,
+  "peak_rss_mb": 127.5,
+  "startup_s": 1.381,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.001,
+    "task_wall_sum": 0.001,
+    "wall": 1.3734
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 12,
+    "task_cpu_max": 0.7969,
+    "task_cpu_sum": 7.9531,
+    "task_wall_max": 1.241,
+    "task_wall_sum": 9.8265,
+    "wall": 9.846
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 2,
+    "task_cpu_max": 2.5,
+    "task_cpu_sum": 4.0781,
+    "task_wall_max": 36.903,
+    "task_wall_sum": 58.002,
+    "wall": 58.016,
+    "buckets": 64,
+    "shuffle_bytes": 105000000,
+    "disk_shuffle_bytes": 105000000
+   }
+  ],
+  "all_seconds": [
+   70.4101
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_highcard",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "scan_split_bytes": 2000000,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 38.2942,
+  "peak_rss_mb": 156.2,
+  "startup_s": 1.709,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0012,
+    "task_wall_sum": 0.0012,
+    "wall": 1.6921
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 12,
+    "task_cpu_max": 0.8594,
+    "task_cpu_sum": 8.4688,
+    "task_wall_max": 1.5641,
+    "task_wall_sum": 11.9124,
+    "wall": 7.3339
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 3,
+    "task_cpu_max": 1.9219,
+    "task_cpu_sum": 3.6094,
+    "task_wall_max": 29.4363,
+    "task_wall_sum": 59.076,
+    "wall": 29.6649,
+    "buckets": 64,
+    "shuffle_bytes": 105000000,
+    "disk_shuffle_bytes": 105000000
+   }
+  ],
+  "all_seconds": [
+   38.2942
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_highcard",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4,
+   "scan_split_bytes": 2000000,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 20.2677,
+  "peak_rss_mb": 251.0,
+  "startup_s": 1.099,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0156,
+    "task_cpu_sum": 0.0156,
+    "task_wall_max": 0.0011,
+    "task_wall_sum": 0.0011,
+    "wall": 1.0924
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 12,
+    "task_cpu_max": 0.7344,
+    "task_cpu_sum": 7.6719,
+    "task_wall_max": 1.2969,
+    "task_wall_sum": 10.4706,
+    "wall": 4.6254
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 5,
+    "task_cpu_max": 0.9688,
+    "task_cpu_sum": 3.7812,
+    "task_wall_max": 13.5744,
+    "task_wall_sum": 53.3384,
+    "wall": 14.1355,
+    "buckets": 64,
+    "shuffle_bytes": 105000000,
+    "disk_shuffle_bytes": 105000000
+   }
+  ],
+  "all_seconds": [
+   20.2677
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_highcard",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 8,
+   "scan_split_bytes": 2000000,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 21.1606,
+  "peak_rss_mb": 426.2,
+  "startup_s": 1.671,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0011,
+    "task_wall_sum": 0.0011,
+    "wall": 1.6661
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 12,
+    "task_cpu_max": 0.9688,
+    "task_cpu_sum": 8.7656,
+    "task_wall_max": 3.1377,
+    "task_wall_sum": 27.8907,
+    "wall": 6.3737
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 9,
+    "task_cpu_max": 0.5156,
+    "task_cpu_sum": 3.9219,
+    "task_wall_max": 9.4224,
+    "task_wall_sum": 74.8526,
+    "wall": 12.5703,
+    "buckets": 64,
+    "shuffle_bytes": 105000000,
+    "disk_shuffle_bytes": 105000000
+   }
+  ],
+  "all_seconds": [
+   21.1606
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "skew_join",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 1,
+   "scan_split_bytes": 2000000,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 18.0373,
+  "peak_rss_mb": 73.7,
+  "startup_s": 0.832,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.001,
+    "task_wall_sum": 0.001,
+    "wall": 0.8282
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 3,
+    "task_cpu_max": 0.6719,
+    "task_cpu_sum": 1.6094,
+    "task_wall_max": 0.7326,
+    "task_wall_sum": 1.7828,
+    "wall": 1.7873
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.1406,
+    "task_cpu_sum": 0.1406,
+    "task_wall_max": 0.1307,
+    "task_wall_sum": 0.1307,
+    "wall": 0.1339
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 1,
+    "task_cpu_max": 1.25,
+    "task_cpu_sum": 1.25,
+    "task_wall_max": 15.5839,
+    "task_wall_sum": 15.5839,
+    "wall": 15.591,
+    "buckets": 64,
+    "strategy": "shuffle",
+    "shuffle_bytes": 15792089,
+    "skew_splits": 0,
+    "disk_shuffle_bytes": 15792089
+   }
+  ],
+  "all_seconds": [
+   18.0373
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "skew_join",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "scan_split_bytes": 2000000,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 4.5217,
+  "peak_rss_mb": 109.7,
+  "startup_s": 0.601,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0031,
+    "task_wall_sum": 0.0031,
+    "wall": 0.5987
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 3,
+    "task_cpu_max": 0.6875,
+    "task_cpu_sum": 1.7344,
+    "task_wall_max": 0.7968,
+    "task_wall_sum": 2.0118,
+    "wall": 1.7463
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.1094,
+    "task_cpu_sum": 0.1094,
+    "task_wall_max": 0.1246,
+    "task_wall_sum": 0.1246,
+    "wall": 0.1307
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 4,
+    "task_cpu_max": 0.4688,
+    "task_cpu_sum": 0.9844,
+    "task_wall_max": 1.749,
+    "task_wall_sum": 2.783,
+    "wall": 2.2286,
+    "buckets": 64,
+    "strategy": "shuffle",
+    "shuffle_bytes": 15792089,
+    "skew_splits": 1,
+    "disk_shuffle_bytes": 15792089
+   }
+  ],
+  "all_seconds": [
+   4.5217
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "skew_join",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4,
+   "scan_split_bytes": 2000000,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 4.0941,
+  "peak_rss_mb": 160.4,
+  "startup_s": 0.688,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0004,
+    "task_wall_sum": 0.0004,
+    "wall": 0.6854
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 3,
+    "task_cpu_max": 0.5938,
+    "task_cpu_sum": 1.4844,
+    "task_wall_max": 0.7078,
+    "task_wall_sum": 1.6282,
+    "wall": 1.4076
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.0781,
+    "task_cpu_sum": 0.0781,
+    "task_wall_max": 0.1118,
+    "task_wall_sum": 0.1118,
+    "wall": 0.1143
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 5,
+    "task_cpu_max": 0.3125,
+    "task_cpu_sum": 0.8438,
+    "task_wall_max": 1.6784,
+    "task_wall_sum": 2.7271,
+    "wall": 2.0834,
+    "buckets": 64,
+    "strategy": "shuffle",
+    "shuffle_bytes": 15792089,
+    "skew_splits": 1,
+    "disk_shuffle_bytes": 15792089
+   }
+  ],
+  "all_seconds": [
+   4.0941
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "skew_join",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 8,
+   "scan_split_bytes": 2000000,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 4.3107,
+  "peak_rss_mb": 203.0,
+  "startup_s": 0.769,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0008,
+    "task_wall_sum": 0.0008,
+    "wall": 0.765
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 3,
+    "task_cpu_max": 0.7031,
+    "task_cpu_sum": 1.6875,
+    "task_wall_max": 0.8132,
+    "task_wall_sum": 1.9132,
+    "wall": 1.6743
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.1094,
+    "task_cpu_sum": 0.1094,
+    "task_wall_max": 0.1382,
+    "task_wall_sum": 0.1382,
+    "wall": 0.1412
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 6,
+    "task_cpu_max": 0.3594,
+    "task_cpu_sum": 1.1562,
+    "task_wall_max": 1.3763,
+    "task_wall_sum": 4.0545,
+    "wall": 2.0712,
+    "buckets": 64,
+    "strategy": "shuffle",
+    "shuffle_bytes": 15792089,
+    "skew_splits": 1,
+    "disk_shuffle_bytes": 15792089
+   }
+  ],
+  "all_seconds": [
+   4.3107
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "join_groupby",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 7.6147,
+  "peak_rss_mb": 261.2,
+  "startup_s": 0.721,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0008,
+    "task_wall_sum": 0.0008,
+    "wall": 0.717
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 6,
+    "task_cpu_max": 0.7188,
+    "task_cpu_sum": 3.4375,
+    "task_wall_max": 0.7784,
+    "task_wall_sum": 3.8535,
+    "wall": 1.8275
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.0312,
+    "task_cpu_sum": 0.0312,
+    "task_wall_max": 0.0366,
+    "task_wall_sum": 0.0366,
+    "wall": 0.0433
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 5,
+    "task_cpu_max": 0.2812,
+    "task_cpu_sum": 0.9375,
+    "task_wall_max": 3.799,
+    "task_wall_sum": 14.6657,
+    "wall": 3.8914,
+    "buckets": 64,
+    "strategy": "shuffle",
+    "shuffle_bytes": 27601120,
+    "skew_splits": 0,
+    "disk_shuffle_bytes": 27601120
+   },
+   {
+    "stage": 4,
+    "kind": "map-agg",
+    "tasks": 5,
+    "task_cpu_max": 0.1719,
+    "task_cpu_sum": 0.6719,
+    "task_wall_max": 0.1807,
+    "task_wall_sum": 0.7109,
+    "wall": 0.4021
+   },
+   {
+    "stage": 4,
+    "kind": "reduce-agg",
+    "tasks": 1,
+    "task_cpu_max": 0.0312,
+    "task_cpu_sum": 0.0312,
+    "task_wall_max": 1.0862,
+    "task_wall_sum": 1.0862,
+    "wall": 1.089,
+    "buckets": 64,
+    "shuffle_bytes": 7000,
+    "disk_shuffle_bytes": 7000
+   }
+  ],
+  "all_seconds": [
+   7.6147
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "join_groupby",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4,
+   "broadcast_threshold_bytes": 8388608
+  },
+  "seconds": 8.9667,
+  "peak_rss_mb": 262.6,
+  "startup_s": 0.702,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0006,
+    "task_wall_sum": 0.0006,
+    "wall": 0.6987
+   },
+   {
+    "stage": 2,
+    "kind": "pipeline",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0004,
+    "task_wall_sum": 0.0004,
+    "wall": 0.0018
+   },
+   {
+    "stage": 3,
+    "kind": "broadcast-join",
+    "tasks": 6,
+    "task_cpu_max": 0.5,
+    "task_cpu_sum": 2.4219,
+    "task_wall_max": 0.5363,
+    "task_wall_sum": 2.5448,
+    "wall": 1.3626,
+    "strategy": "broadcast",
+    "broadcast_bytes": 1120
+   },
+   {
+    "stage": 4,
+    "kind": "map-agg",
+    "tasks": 6,
+    "task_cpu_max": 0.125,
+    "task_cpu_sum": 0.625,
+    "task_wall_max": 0.1529,
+    "task_wall_sum": 0.7631,
+    "wall": 0.3446
+   },
+   {
+    "stage": 4,
+    "kind": "reduce-agg",
+    "tasks": 1,
+    "task_cpu_max": 0.2656,
+    "task_cpu_sum": 0.2656,
+    "task_wall_max": 6.9666,
+    "task_wall_sum": 6.9666,
+    "wall": 6.9722,
+    "buckets": 64,
+    "shuffle_bytes": 42000,
+    "disk_shuffle_bytes": 42000
+   }
+  ],
+  "all_seconds": [
+   8.9667
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "join_filter",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4,
+   "predicate_pushdown": false,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 5.5043,
+  "peak_rss_mb": 254.8,
+  "startup_s": 0.694,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.001,
+    "task_wall_sum": 0.001,
+    "wall": 0.6911
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 6,
+    "task_cpu_max": 0.4688,
+    "task_cpu_sum": 2.2188,
+    "task_wall_max": 0.4562,
+    "task_wall_sum": 2.2928,
+    "wall": 1.0938
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0208,
+    "task_wall_sum": 0.0208,
+    "wall": 0.0225
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 5,
+    "task_cpu_max": 0.2656,
+    "task_cpu_sum": 0.9375,
+    "task_wall_max": 3.782,
+    "task_wall_sum": 13.3427,
+    "wall": 3.8665,
+    "buckets": 64,
+    "strategy": "shuffle",
+    "shuffle_bytes": 27601120,
+    "skew_splits": 0,
+    "disk_shuffle_bytes": 27601120
+   },
+   {
+    "stage": 4,
+    "kind": "count",
+    "tasks": 5,
+    "task_cpu_max": 0.0312,
+    "task_cpu_sum": 0.1094,
+    "task_wall_max": 0.0258,
+    "task_wall_sum": 0.0978,
+    "wall": 0.2479
+   }
+  ],
+  "all_seconds": [
+   5.5043
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "join_filter",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4,
+   "predicate_pushdown": true,
+   "broadcast_threshold_bytes": 0
+  },
+  "seconds": 6.0056,
+  "peak_rss_mb": 238.4,
+  "startup_s": 0.732,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0006,
+    "task_wall_sum": 0.0006,
+    "wall": 0.7294
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 6,
+    "task_cpu_max": 0.5625,
+    "task_cpu_sum": 2.6875,
+    "task_wall_max": 0.6571,
+    "task_wall_sum": 3.1247,
+    "wall": 1.6859
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.0312,
+    "task_cpu_sum": 0.0312,
+    "task_wall_max": 0.0347,
+    "task_wall_sum": 0.0347,
+    "wall": 0.0384
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 5,
+    "task_cpu_max": 0.1562,
+    "task_cpu_sum": 0.5,
+    "task_wall_max": 3.3972,
+    "task_wall_sum": 12.6736,
+    "wall": 4.0265,
+    "buckets": 64,
+    "strategy": "shuffle",
+    "shuffle_bytes": 5188264,
+    "skew_splits": 0,
+    "disk_shuffle_bytes": 5188264
+   }
+  ],
+  "all_seconds": [
+   6.0056
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "sort_full",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4
+  },
+  "seconds": 5.4948,
+  "peak_rss_mb": 283.7,
+  "startup_s": 0.6,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.0011,
+    "task_wall_sum": 0.0011,
+    "wall": 0.5968
+   },
+   {
+    "stage": 2,
+    "kind": "map-sort-in",
+    "tasks": 6,
+    "task_cpu_max": 0.3281,
+    "task_cpu_sum": 1.6406,
+    "task_wall_max": 0.3715,
+    "task_wall_sum": 1.7004,
+    "wall": 1.1224
+   },
+   {
+    "stage": 3,
+    "kind": "sort-sample",
+    "tasks": 6,
+    "task_cpu_max": 0.0312,
+    "task_cpu_sum": 0.1719,
+    "task_wall_max": 0.0244,
+    "task_wall_sum": 0.1135,
+    "wall": 0.0891
+   },
+   {
+    "stage": 4,
+    "kind": "sort-range-part",
+    "tasks": 6,
+    "task_cpu_max": 0.4844,
+    "task_cpu_sum": 2.3281,
+    "task_wall_max": 0.5201,
+    "task_wall_sum": 2.6415,
+    "wall": 0.9795
+   },
+   {
+    "stage": 5,
+    "kind": "sort-merge",
+    "tasks": 4,
+    "task_cpu_max": 2.4844,
+    "task_cpu_sum": 9.6719,
+    "task_wall_max": 3.1029,
+    "task_wall_sum": 11.9922,
+    "wall": 3.1779,
+    "buckets": 4
+   }
+  ],
+  "all_seconds": [
+   5.4948
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "sort_topn",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 4
+  },
+  "seconds": 1.7461,
+  "peak_rss_mb": 258.2,
+  "startup_s": 0.712,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "task_wall_max": 0.001,
+    "task_wall_sum": 0.001,
+    "wall": 0.7088
+   },
+   {
+    "stage": 2,
+    "kind": "topn",
+    "tasks": 6,
+    "task_cpu_max": 0.6562,
+    "task_cpu_sum": 3.2656,
+    "task_wall_max": 0.721,
+    "task_wall_sum": 3.6514,
+    "wall": 1.704,
+    "limit": 20
+   }
+  ],
+  "all_seconds": [
+   1.7461
+  ]
+ }
+]

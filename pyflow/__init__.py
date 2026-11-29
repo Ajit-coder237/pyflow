@@ -5,7 +5,7 @@ from .executor import Executor
 from .distributed import WorkerServer, RemoteScheduler
 from .scheduler import LocalScheduler, Task, TaskResult
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = [
     "DataFrame", "GroupByFrame", "Executor", "stop",
     "PyFlowConfig", "get_config", "set_config",

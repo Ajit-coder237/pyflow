@@ -2,12 +2,12 @@
 
 # PyFlow
 
-**An adaptive, memory-aware data-processing engine in pure Python — zero runtime dependencies.**
+**PyFlow 0.3: an adaptive, memory-aware data-processing engine in pure Python — zero runtime dependencies.**
 
 [![CI](https://github.com/Ajit-coder237/pyflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Ajit-coder237/pyflow/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Status](https://img.shields.io/badge/status-alpha-orange)
+![Status](https://img.shields.io/badge/status-beta-blue)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 </div>
@@ -40,16 +40,18 @@ spilling and failures, and to make those mechanisms easy to study, test and exte
 
 ## Features
 
-- **Lazy DataFrame API**: `filter`, `select`, `map`, `with_column`, `join` (inner/left), `groupby().agg()`, `limit`, `repartition`, `explain()`, `to_pandas()`.
+- **Lazy DataFrame API**: `filter`, `select`, `map`, `with_column`, `join` (inner/left/right/outer), `groupby().agg()`, `sort()`, `distinct()`, `limit`, `repartition`, `explain()`, `to_pandas()`.
 - **Fused streaming pipelines**: narrow operations run chunk by chunk on workers.
 - **Parallel CSV scan**: byte-range splits with file-wide type inference.
 - **Column pruning**: only the columns a query needs are parsed, including through joins.
+- **Logical query optimizer**: predicate pushdown, project folding, and `sort().limit(n)` fusion into bounded-heap Top-N.
 - **Adaptive shuffle**: partitions are coalesced and skewed join partitions are split, driven by
   *measured* bucket sizes (the idea behind Spark's adaptive query execution).
-- **Budgeted spilling**: Grace-style hash partitioning to disk under a memory budget.
+- **Adaptive broadcast hash join**: small join sides can be broadcast without shuffling the probe side.
+- **Budgeted spilling**: Grace-style hash partitioning and external merge sort under a memory budget.
 - **Schedulers**: thread pool, process pool, or TCP workers, with retries and crash recovery.
 - **SQL NULL semantics** in joins and aggregates.
-- **Well tested**: 143 tests, including randomised comparison against reference
+- **Well tested**: 162 tests, including randomized comparison against reference
   implementations and fault injection ([docs/VALIDATION.md](docs/VALIDATION.md)).
 
 ## Quick start
@@ -61,7 +63,7 @@ git clone https://github.com/Ajit-coder237/pyflow.git
 cd pyflow
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"            # add ".[bench]" for pandas / duckdb / psutil
-pytest                             # 143 tests, ~10 s
+pytest                             # 162 tests
 python run_demo.py                 # end-to-end demo on generated data
 ```
 
@@ -74,23 +76,26 @@ set_config(n_workers=4, memory_budget_bytes=512 << 20)
 df   = DataFrame.read_csv("data/employees.csv")
 dept = DataFrame.read_csv("data/dept.csv")
 
-(df.filter(df["age"] > 25)
-   .join(dept, on="department")                       # smaller table on the right
+(df.join(dept, on="department", how="inner")         # auto-broadcasts small join sides
+   .filter(df["age"] > 25)                           # pushed below Join by the optimizer
    .groupby("department")
    .agg(avg_pay=("salary", "mean"), n=("*", "count"))
+   .sort("avg_pay", ascending=False)
+   .limit(5)                                         # fused into bounded-heap Top-N
    .show())
 
-df.groupby("department").explain()                    # plan + which columns get parsed
+df.join(dept, on="department").filter(df["age"] > 25).explain()
 ```
 
 ## How it works
 
-1. **Plan**: a lazy logical plan is built; the optimizer prunes unused columns.
+1. **Plan**: a lazy logical plan is built; the optimizer prunes unused columns, pushes predicates
+   toward their inputs, folds redundant projections, and fuses sort-plus-limit into Top-N.
 2. **Scan and map**: CSV byte ranges are scanned in parallel; narrow ops are fused into one
    streaming task per range. Shuffle stages hash rows into many fine-grained buckets using a
    process-stable hash (Python's built-in `hash()` of strings differs per process).
-3. **Adaptive planning**: after the map side finishes, measured bucket sizes decide how many
-   reduce tasks to run: small buckets are coalesced, skewed join buckets are split.
+3. **Adaptive planning**: measured bucket sizes decide how many reduce tasks to run: small
+   buckets are coalesced, skewed join buckets are split, and small join inputs can be broadcast.
 4. **Reduce**: reducers merge buckets in parallel; when a memory budget is set, map output,
    reducers and results spill to disk through Grace-style partitioning.
 5. **Fault tolerance**: lost worker processes are replaced and their tasks re-run; a dead
@@ -100,7 +105,7 @@ Deeper treatment: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What changed from v0.1 (and why)
 
-| Area | v0.1 | v0.2 |
+| Area | v0.1 | v0.3 |
 |---|---|---|
 | Narrow ops | one stage each; data bounced through the driver | fused, streaming, run on workers |
 | CSV scan | sequential in the driver | parallel byte ranges, file-wide type inference |
@@ -109,12 +114,13 @@ Deeper treatment: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Partitioning | fixed `num_partitions` | **adaptive**: coalesce from measured sizes, split skewed joins |
 | Memory | `memory_budget_bytes` unused | **enforced**: map/reduce/outputs spill to disk |
 | `limit(n)` | per-partition (wrong) | global, ordered, stops scanning early |
-| Joins | NULL keys matched | SQL semantics (NULL never matches); columnar hash join |
+| Joins | NULL keys matched | SQL semantics; inner/left/right/outer joins; adaptive broadcast hash join |
 | Aggregates | one per column | named / multi-agg, global `agg()`, `count('*')`, NULL-aware |
-| Optimizer | none | column pruning; `explain()` |
+| Sort & distinct | none | budgeted external merge sort, bounded-heap Top-N, hash-spilled `distinct()` |
+| Optimizer | none | predicate pushdown, Top-N fusion, project folding, column pruning; `explain()` |
 | Remote | round-robin, any failure = retry same batch | pull-based queue, dead-worker recovery, HMAC auth, handshake |
 | Local pool | crashed worker = job dies | pool rebuilt, lost tasks re-run |
-| Tests | 7 | 143 (randomised vs reference, fault injection, process mode) |
+| Tests | 7 | 162 (randomized vs reference, fault injection, process mode, v0.3 optimizer/sort/broadcast) |
 
 ## Configuration (`PyFlowConfig`)
 
@@ -127,6 +133,8 @@ Deeper treatment: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `initial_buckets` | 64 | fine-grained shuffle buckets before coalescing |
 | `target_partition_bytes` / `min_partition_bytes` | 64 MB / 1 MB | AQE-style advisory size |
 | `skew_factor` / `skew_min_bytes` | 3.0 / 8 MB | skew rule |
+| `broadcast_threshold_bytes` | 8 MB | auto-broadcast small join sides; `0` disables |
+| `predicate_pushdown` | True | push eligible filters below joins, projects, and group-by keys |
 | `memory_budget_bytes` | None | total spill budget across workers |
 | `column_pruning` | True | parse only needed columns |
 
@@ -158,17 +166,19 @@ python benchmarks/bench_suite.py --data data --reps 3 --experiments all
 python benchmarks/bench_fault.py
 ```
 
-Measured results, hardware, and caveats are in [docs/RESULTS.md](docs/RESULTS.md). The numbers
-there came from a **single-core** VM, so parallel speed-up is modelled, not measured. **Re-running
-`benchmarks/bench_suite.py` on a multi-core machine and sending the results is one of the most
-valuable contributions you can make.** A research write-up draft lives in
-[paper/PAPER.md](paper/PAPER.md).
+Measured results, hardware, and caveats are in [docs/RESULTS.md](docs/RESULTS.md). On the
+8-CPU Windows benchmark machine, the 300k-row `groupby_highcard` case reached 3.47× speedup
+with four workers, and `skew_join` reached 4.41×. Fusing `sort().limit(20)` reduced measured
+wall time from 5.49 s to 1.75 s. These results are workload- and machine-specific; the full
+measurements and limitations are documented alongside the [benchmark results](docs/RESULTS.md).
+A research write-up draft lives in [paper/PAPER.md](paper/PAPER.md).
 
 ## Project layout
 
 ```
-pyflow/          engine: dataframe.py (API), plan.py, executor.py, tasks.py, scheduler.py,
-                 distributed.py, io.py, predicate.py, aggregations.py, hashing.py, config.py
+pyflow/          engine: dataframe.py (API), plan.py, optimizer.py, executor.py, tasks.py,
+                 scheduler.py, distributed.py, io.py, predicate.py, aggregations.py, hashing.py,
+                 config.py
 tests/           pytest suite (correctness, adaptive, spill, fault, process mode, API)
 benchmarks/      data generator and benchmark harness, plus recorded results
 docs/            ARCHITECTURE.md, RESULTS.md, VALIDATION.md
@@ -178,19 +188,19 @@ run_demo.py      runnable end-to-end example
 
 ## Limitations (read these)
 
-Pure-Python row processing is far slower than DuckDB/pandas on one machine; CSV only;
-inner/left joins only; no sort or window functions; output order is unspecified; the memory
-budget is a soft target (the interpreter baseline sets a floor); remote mode is trust-based and
-was tested on loopback only. Full list in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Pure-Python row processing is far slower than DuckDB/pandas on one machine; CSV only; no window
+functions; output order is unspecified except after `sort()`; the memory budget is a soft target
+(the interpreter baseline sets a floor); remote mode is trust-based and was tested on loopback
+only. Full list in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Roadmap
 
 Good places to help (see also the issue tracker):
 
-- [ ] Multi-core and multi-machine benchmark runs, and a Spark / Dask baseline
+- [ ] Multi-machine benchmark runs, and a Spark / Dask baseline
 - [ ] Row-level skew splitting (salting) for hot keys inside one map block
 - [ ] Columnar typed arrays (`array` / NumPy) to cut per-value overhead
-- [ ] Sort and window operators; more join types
+- [ ] Window operators
 - [ ] Parquet input
 - [ ] Shared-storage shuffle service so remote mode can spill
 - [ ] Windows and macOS test coverage for the process and TCP schedulers

@@ -92,3 +92,40 @@ Two optimisations found during benchmarking account for much of E1 (same engine,
 before → after): pausing the cyclic GC inside tasks (1M-key group-by, 1 thread:
 21.8 s → 6.4 s) and pruning columns through joins (join + group-by: 8.97 s → 2.90 s,
 562 MB → 167 MB).
+
+---
+
+## v0.3 Multi-Core Evaluation (8 CPUs, Windows, Python 3.13.5, 300k rows)
+
+Measured on an 8-core machine (`benchmarks/results/v3_multicore.json`, 300k synthetic rows,
+`reps=1`, process workers):
+
+### E6 (v0.3) — Multi-core parallel scaling
+
+| case | workers | wall time | speedup | peak RSS |
+|---|---|---|---|---|
+| `groupby_highcard` | 1 | 70.41 s | 1.00× | 128 MB |
+| `groupby_highcard` | 2 | 38.29 s | **1.84×** | 156 MB |
+| `groupby_highcard` | 4 | **20.27 s** | **3.47×** | 251 MB |
+| `groupby_highcard` | 8 | 21.16 s | 3.33× | 426 MB |
+| `skew_join` | 1 | 18.04 s | 1.00× | 74 MB |
+| `skew_join` | 2 | 4.52 s | **3.99×** | 110 MB |
+| `skew_join` | 4 | **4.09 s** | **4.41×** | 160 MB |
+| `skew_join` | 8 | 4.31 s | 4.18× | 203 MB |
+
+Process-based parallelism scales up to **3.47×** on 4 workers for high-cardinality
+group-by and **4.41×** on 4 workers for skewed join before IPC/pickle serialization and
+8-thread contention flatten scaling at 8 workers.
+
+### E7 (v0.3) — Top-N fusion & v0.3 mechanisms (4 process workers)
+
+| experiment | mode | wall time | peak RSS |
+|---|---|---|---|
+| `sort` vs `topn` | full external sort | 5.49 s | 284 MB |
+| `sort` vs `topn` | **Top-N bounded heap (`limit 20`)** | **1.75 s** | **258 MB** |
+| `join_filter` | predicate pushdown off | 5.50 s | 255 MB |
+| `join_filter` | predicate pushdown on | 6.01 s | **238 MB** |
+
+Fusing `sort().limit(20)` into a bounded-heap `TopN` cuts wall time by **3.14×**
+(5.49 s → 1.75 s) and reduces peak RSS (284 MB → 258 MB). Predicate pushdown lowers
+peak RSS on `join_filter` (255 MB → 238 MB) by filtering before the shuffle.

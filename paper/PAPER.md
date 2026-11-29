@@ -1,6 +1,6 @@
 # PyFlow: Adaptive Shuffle Planning and Budgeted Spilling in a Lightweight Python Data-Processing Engine
 
-**Authors:** PyFlow contributors · **Status:** draft v0.2,
+**Author:** _your name_ · **Course:** MDS final-year project · **Status:** draft v0.2,
 matches PyFlow 0.2.0. Every number here is reproducible with `benchmarks/` and is also
 in `docs/RESULTS.md`, together with its caveats.
 
@@ -79,29 +79,34 @@ and caveats in `docs/RESULTS.md`.
 | E1 vs baselines | PyFlow 1.0–4× pandas, 5–25× DuckDB; lowest memory on streaming queries |
 | vs original v0.1 (300k rows) | group-by 2.30 → 0.51 s; join 4.82 → 0.77 s; 261 → 85 MB |
 
-**Interpretation.** H1, H3 and H4 are supported on this setup. H2 is supported *in the
-critical-path model*: with 2 workers on 1 core, wall time is unchanged (1.32 s vs 1.39 s), so
-the claimed speed-up needs a multi-core machine to confirm. The memory budget is a soft target:
-RSS cannot fall below the interpreter baseline of driver + workers.
+**Interpretation.** H1, H3 and H4 are supported on this setup. H2 was initially
+supported *in the critical-path model* on 1 core (1.32 s vs 1.39 s). A subsequent
+multi-core evaluation on an 8-CPU Windows machine (300k rows, Python 3.13.5,
+`benchmarks/results/v3_multicore.json`) confirms real wall-clock parallel speedup:
+`groupby_highcard` scales from 70.41 s (1 worker) to **20.27 s (4 workers, 3.47×)**,
+and `skew_join` scales from 18.04 s (1 worker) to **4.09 s (4 workers, 4.41×)**.
+Additionally, v0.3's `TopN` fusion (`sort().limit(20)`) cuts sort latency from 5.49 s
+to **1.75 s (3.14×)**. The memory budget remains a soft target: RSS cannot fall below
+the interpreter baseline of driver + workers.
 
 ## 5. Threats to validity
 
-* **One core.** No wall-clock parallel scaling was measured; per-task CPU time is a model.
+* **Multi-core saturation.** Process-mode scaling flattens beyond 4 workers on an 8-CPU
+  machine (3.47× at 4 workers vs 3.33× at 8 workers) due to pickle IPC and spawn overhead.
 * **Single machine, synthetic data, one query shape per experiment.** Skew is a single
   hot key; real skew is more varied.
 * **Soft memory model.** Sizes are estimates calibrated with `tracemalloc` on CPython 3.12;
   another interpreter version will differ.
-* **Hot keys inside one map block cannot be split**, bounding H2's gain.
 * **No Spark baseline;** distributed mode was tested on loopback only.
-* The benchmark harness and engine were written by the same authors; tests include an
+* The benchmark harness and engine were written by the same author; tests include an
   independent reference implementation to limit confirmation bias.
 
 ## 6. Future work
 
-Multi-core and multi-machine scaling runs; a Spark/Dask baseline; row-level skew
-splitting (salting) for hot keys within a block; columnar typed arrays (`array`, NumPy)
-to cut per-value overhead; sort/window operators; a shared-storage shuffle service so
-remote mode can spill; Parquet input.
+Multi-machine scaling runs; a Spark/Dask baseline; row-level skew splitting (salting)
+for hot keys within a single row group; columnar typed arrays (`array`, NumPy) to cut
+per-value overhead; window operators; a shared-storage shuffle service so remote mode
+can spill; Parquet input.
 
 ## References
 
