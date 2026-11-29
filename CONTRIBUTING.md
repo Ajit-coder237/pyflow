@@ -18,7 +18,7 @@ before you spend time on it.
 ## Development setup
 
 ```bash
-git clone https://github.com/yourname/pyflow.git
+git clone https://github.com/Ajit-coder237/pyflow.git
 cd pyflow
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"

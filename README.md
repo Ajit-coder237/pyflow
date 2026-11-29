@@ -4,7 +4,7 @@
 
 **An adaptive, memory-aware data-processing engine in pure Python — zero runtime dependencies.**
 
-[![CI](https://github.com/yourname/pyflow/actions/workflows/ci.yml/badge.svg)](https://github.com/yourname/pyflow/actions/workflows/ci.yml)
+[![CI](https://github.com/Ajit-coder237/pyflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Ajit-coder237/pyflow/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Status](https://img.shields.io/badge/status-alpha-orange)
@@ -57,7 +57,7 @@ spilling and failures, and to make those mechanisms easy to study, test and exte
 Requires Python 3.10 or newer. No runtime dependencies.
 
 ```bash
-git clone https://github.com/yourname/pyflow.git
+git clone https://github.com/Ajit-coder237/pyflow.git
 cd pyflow
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"            # add ".[bench]" for pandas / duckdb / psutil

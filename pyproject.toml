@@ -23,9 +23,9 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/yourname/pyflow"
-Issues = "https://github.com/yourname/pyflow/issues"
-Changelog = "https://github.com/yourname/pyflow/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/Ajit-coder237/pyflow"
+Issues = "https://github.com/Ajit-coder237/pyflow/issues"
+Changelog = "https://github.com/Ajit-coder237/pyflow/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "ruff>=0.5"]
