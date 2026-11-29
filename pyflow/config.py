@@ -16,6 +16,7 @@ class PyFlowConfig:
     scan_split_bytes: int | None = None   # CSV byte-range size; None = auto
 
     column_pruning: bool = True           # parse only the CSV columns a plan uses
+    predicate_pushdown: bool = True       # push filters below joins/projects
 
     # --- shuffle / adaptive execution (modelled on Spark AQE) ---------
     adaptive: bool = True                 # runtime coalescing + skew handling
@@ -25,6 +26,7 @@ class PyFlowConfig:
     min_partition_bytes: int = 1 << 20       # never coalesce below this target
     skew_factor: float = 3.0              # partition > factor * median => skewed
     skew_min_bytes: int = 8 << 20         # ... and larger than this
+    broadcast_threshold_bytes: int = 8 << 20  # auto-broadcast small join side (0 = off)
 
     # --- memory-aware execution ---------------------------------------
     memory_budget_bytes: int | None = None   # total across workers; None = off
@@ -32,6 +34,29 @@ class PyFlowConfig:
     shuffle_dir: str | None = None
 
     verbose: bool = False
+
+    def __post_init__(self):
+        self._validate()
+
+    def _validate(self):
+        if self.n_workers < 1:
+            raise ValueError(f"n_workers must be >= 1, got {self.n_workers}")
+        if self.max_retries < 0:
+            raise ValueError(f"max_retries must be >= 0, got {self.max_retries}")
+        if self.chunk_size < 1:
+            raise ValueError(f"chunk_size must be >= 1, got {self.chunk_size}")
+        if self.num_partitions < 1:
+            raise ValueError(f"num_partitions must be >= 1, got {self.num_partitions}")
+        if self.initial_buckets < 1:
+            raise ValueError(f"initial_buckets must be >= 1, got {self.initial_buckets}")
+        if self.skew_factor <= 1.0:
+            raise ValueError(f"skew_factor must be > 1.0, got {self.skew_factor}")
+        if self.broadcast_threshold_bytes < 0:
+            raise ValueError(
+                f"broadcast_threshold_bytes must be >= 0, got {self.broadcast_threshold_bytes}")
+        if self.memory_budget_bytes is not None and self.memory_budget_bytes < 1:
+            raise ValueError(
+                f"memory_budget_bytes must be >= 1 or None, got {self.memory_budget_bytes}")
 
     def copy(self, **kw) -> "PyFlowConfig":
         return replace(self, **kw)
@@ -49,4 +74,5 @@ def set_config(**kwargs) -> PyFlowConfig:
         if not hasattr(_default, k):
             raise AttributeError(f"Unknown PyFlowConfig field: {k}")
         setattr(_default, k, v)
+    _default._validate()
     return _default

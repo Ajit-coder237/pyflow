@@ -8,7 +8,7 @@ from .aggregations import normalize_specs
 from .executor import Executor
 from .plan import (
     ScanCSV, Filter, Project, MapRows, WithColumn, Limit, GroupByAggregate, Join,
-    Repartition,
+    Repartition, Sort, Distinct,
 )
 from .predicate import Column, _coerce
 from . import config as _config_module
@@ -105,12 +105,33 @@ class DataFrame:
 
     def join(self, other: "DataFrame", on, how: str = "inner",
              num_partitions: int | None = None) -> "DataFrame":
-        """Hash join. Build side is `other` (right): put the smaller table on the right.
-        NULL keys never match (SQL semantics). 'inner' and 'left' are supported."""
+        """Hash join (adaptive broadcast or shuffled Grace hash join).
+        NULL keys never match (SQL semantics). 'inner', 'left', 'right', 'outer'."""
         return DataFrame(Join(self._plan, other._plan, on, how, num_partitions), self._config)
 
     def repartition(self, n: int) -> "DataFrame":
         return DataFrame(Repartition(self._plan, int(n)), self._config)
+
+    def sort(self, *keys, ascending: bool | list[bool] = True,
+             num_partitions: int | None = None) -> "DataFrame":
+        """Budgeted external merge sort (fuses with limit(n) into bounded-heap Top-N)."""
+        flat = []
+        for k in keys:
+            flat.extend(k) if isinstance(k, (list, tuple)) else flat.append(k)
+        if not flat:
+            raise ValueError("sort() needs at least one key column")
+        return DataFrame(Sort(self._plan, flat, ascending, num_partitions), self._config)
+
+    sort_values = sort
+
+    def distinct(self, *cols, num_partitions: int | None = None) -> "DataFrame":
+        """Hash-partitioned deduplication (across all columns or `cols` subset)."""
+        flat = []
+        for c in cols:
+            flat.extend(c) if isinstance(c, (list, tuple)) else flat.append(c)
+        return DataFrame(Distinct(self._plan, flat or None, num_partitions), self._config)
+
+    drop_duplicates = distinct
 
     # ---- actions -----------------------------------------------------
     def _get_config(self):
