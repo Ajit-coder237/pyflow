@@ -90,7 +90,7 @@ def _skewed_tables(tmp, n_left=4000, hot_frac=0.85, seed=0):
 
 SKEW = dict(use_processes=False, n_workers=4, chunk_size=200, scan_split_bytes=4000,
             initial_buckets=16, min_partition_bytes=1, target_partition_bytes=30_000,
-            skew_factor=3.0, skew_min_bytes=1)
+            skew_factor=3.0, skew_min_bytes=1, broadcast_threshold_bytes=0)
 
 
 @pytest.mark.parametrize("how", ["inner", "left"])
@@ -109,10 +109,16 @@ def test_skew_split_reduces_critical_path(tmp_path):
     left, right, lp, rp = _skewed_tables(str(tmp_path))
     res = {}
     for name, adaptive in (("adaptive", True), ("static", False)):
-        with make_engine(SKEW, adaptive=adaptive, num_partitions=16) as eng:
+        with make_engine(SKEW, adaptive=adaptive, num_partitions=16,
+                         broadcast_threshold_bytes=0) as eng:
             DataFrame.read_csv(lp).join(DataFrame.read_csv(rp), on="k").count(engine=eng)
             st = [s for s in eng.stats if s["kind"] == "reduce-join"][0]
-            res[name] = (st["task_cpu_max"], st["task_cpu_sum"], st["tasks"])
+            # On Windows thread_time() has 15.6ms tick resolution, so for fast (<100ms)
+            # stages a single tick dominates; use perf_counter-based task_wall then.
+            if st["task_cpu_sum"] >= 0.1:
+                res[name] = (st["task_cpu_max"], st["task_cpu_sum"], st["tasks"])
+            else:
+                res[name] = (st["task_wall_max"], st["task_wall_sum"], st["tasks"])
     # max task time / total work = share of work on the critical path
     share_adaptive = res["adaptive"][0] / res["adaptive"][1]
     share_static = res["static"][0] / res["static"][1]

@@ -1,5 +1,4 @@
 """Fault tolerance: retries, crashed worker processes, dead/hostile TCP workers."""
-import os
 import threading
 import time
 

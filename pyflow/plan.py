@@ -111,12 +111,13 @@ class Join(PlanNode):
     def __init__(self, left, right, on, how: str, num_partitions: int):
         super().__init__(left, right)
         self.on = [on] if isinstance(on, str) else list(on)
-        if how not in ("inner", "left"):
-            raise ValueError(f"Unsupported join type {how!r}; use 'inner' or 'left'")
+        if how not in ("inner", "left", "right", "outer"):
+            raise ValueError(
+                f"Unsupported join type {how!r}; use 'inner', 'left', 'right', or 'outer'")
         self.how, self.num_partitions = how, num_partitions
 
     def label(self):
-        return f"Join({self.how}, on={self.on})  [shuffle both sides]"
+        return f"Join({self.how}, on={self.on})  [shuffle/broadcast]"
 
 
 class Repartition(PlanNode):
@@ -129,3 +130,54 @@ class Repartition(PlanNode):
 
     def label(self):
         return f"Repartition({self.num_partitions})  [shuffle]"
+
+
+class Sort(PlanNode):
+    name = "Sort"
+    is_wide = True
+
+    def __init__(self, child, keys: list[str], ascending: list[bool] | bool = True,
+                 num_partitions: int | None = None):
+        super().__init__(child)
+        self.keys = [keys] if isinstance(keys, str) else list(keys)
+        if isinstance(ascending, bool):
+            self.ascending = [ascending] * len(self.keys)
+        else:
+            self.ascending = list(ascending)
+        if len(self.ascending) != len(self.keys):
+            raise ValueError("ascending must match length of sort keys")
+        self.num_partitions = num_partitions
+
+    def label(self):
+        dirs = ", ".join(
+            f"{k} {'ASC' if a else 'DESC'}" for k, a in zip(self.keys, self.ascending))
+        return f"Sort({dirs})  [external-merge]"
+
+
+class TopN(PlanNode):
+    name = "TopN"
+    is_wide = True
+
+    def __init__(self, child, keys: list[str], ascending: list[bool], n: int):
+        super().__init__(child)
+        self.keys, self.ascending, self.n = keys, ascending, n
+
+    def label(self):
+        dirs = ", ".join(
+            f"{k} {'ASC' if a else 'DESC'}" for k, a in zip(self.keys, self.ascending))
+        return f"TopN({dirs}, limit={self.n})  [bounded-heap]"
+
+
+class Distinct(PlanNode):
+    name = "Distinct"
+    is_wide = True
+
+    def __init__(self, child, subset: list[str] | None = None,
+                 num_partitions: int | None = None):
+        super().__init__(child)
+        self.subset = list(subset) if subset is not None else None
+        self.num_partitions = num_partitions
+
+    def label(self):
+        cols = "all" if self.subset is None else ", ".join(self.subset)
+        return f"Distinct({cols})  [shuffle]"

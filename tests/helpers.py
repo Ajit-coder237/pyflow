@@ -66,26 +66,38 @@ def ref_groupby(rows, keys, specs):
 
 def ref_join(left, right, on, how):
     idx = {}
-    for r in right:
+    for j, r in enumerate(right):
         kt = tuple(r[k] for k in on)
         if None not in kt:
-            idx.setdefault(kt, []).append(r)
+            idx.setdefault(kt, []).append((j, r))
+    lcols = list(left[0].keys()) if left else []
     rcols = [c for c in right[0].keys() if c not in on] if right else []
     out = []
+    matched_r = set()
     for l in left:
         kt = tuple(l[k] for k in on)
         ms = [] if None in kt else idx.get(kt, [])
         if ms:
-            for m in ms:
+            for j, m in ms:
+                matched_r.add(j)
                 row = dict(l)
                 for c in rcols:
                     row[c if c not in l else f"{c}_right"] = m[c]
                 out.append(row)
-        elif how == "left":
+        elif how in ("left", "outer"):
             row = dict(l)
             for c in rcols:
                 row[c if c not in l else f"{c}_right"] = None
             out.append(row)
+    if how in ("right", "outer"):
+        for j, r in enumerate(right):
+            if j not in matched_r:
+                row = {}
+                for c in lcols:
+                    row[c] = r[c] if c in on else None
+                for c in rcols:
+                    row[c if c not in lcols else f"{c}_right"] = r[c]
+                out.append(row)
     return out
 
 

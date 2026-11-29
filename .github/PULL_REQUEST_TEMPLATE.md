@@ -1,11 +1,15 @@
-## What and why
+## Summary
 
-<!-- What does this change, and why? Link the issue: Fixes #123 -->
+<!-- Describe what changed and why. -->
+
+## Related issue
+
+<!-- Link an issue, e.g. Closes #123. Write "N/A" if there is no related issue. -->
 
 ## Checklist
 
-- [ ] Tests added or updated (bug fixes include a regression test)
+- [ ] Tests added or updated
 - [ ] `pytest` passes locally
-- [ ] `ruff check .` is clean
-- [ ] Docs / `CHANGELOG.md` updated if behaviour changed
-- [ ] Any performance claim includes a reproducible benchmark and the hardware used
+- [ ] Documentation updated if needed
+- [ ] `ruff check .` passes locally
+- [ ] Performance claims include reproducible benchmark details, if applicable

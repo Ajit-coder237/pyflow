@@ -117,7 +117,7 @@ def test_agg_forms_and_errors(data):
     with pytest.raises(ValueError):
         df.groupby()
     with pytest.raises(ValueError, match="Unsupported join"):
-        df.join(df, on="id", how="outer")
+        df.join(df, on="id", how="cross")
 
 
 def test_lambdas_are_rejected_early(data):

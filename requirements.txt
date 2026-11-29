@@ -1,0 +1,5 @@
+pytest>=7.0
+# only needed for benchmarks/
+pandas
+duckdb
+psutil

@@ -26,6 +26,10 @@ class Predicate:
     def columns(self) -> set[str] | None:
         return None
 
+    def rename_columns(self, mapping: dict[str, str]) -> "Predicate | None":
+        """Return a copy with column names remapped, or None if not safely rewritable."""
+        return None
+
     def __and__(self, other): return And(self, _coerce(other))
     def __or__(self, other):  return Or(self, _coerce(other))
     def __invert__(self):     return Not(self)
@@ -37,6 +41,9 @@ class Comparison(Predicate):
 
     def columns(self):
         return {self.col}
+
+    def rename_columns(self, mapping: dict[str, str]) -> "Predicate":
+        return Comparison(mapping.get(self.col, self.col), self.op, self.other)
 
     def mask(self, columns):
         vals = _col(columns, self.col)
@@ -57,6 +64,9 @@ class IsIn(Predicate):
     def columns(self):
         return {self.col}
 
+    def rename_columns(self, mapping: dict[str, str]) -> "Predicate":
+        return IsIn(mapping.get(self.col, self.col), self.values)
+
     def mask(self, columns):
         s = self.values
         return [v in s for v in _col(columns, self.col)]
@@ -69,6 +79,9 @@ class IsNull(Predicate):
     def columns(self):
         return {self.col}
 
+    def rename_columns(self, mapping: dict[str, str]) -> "Predicate":
+        return IsNull(mapping.get(self.col, self.col), self.negate)
+
     def mask(self, columns):
         vals = _col(columns, self.col)
         return [v is not None for v in vals] if self.negate else [v is None for v in vals]
@@ -79,6 +92,9 @@ class And(Predicate):
     def columns(self):
         ca, cb = self.a.columns(), self.b.columns()
         return None if ca is None or cb is None else ca | cb
+    def rename_columns(self, mapping: dict[str, str]) -> "Predicate | None":
+        ra, rb = self.a.rename_columns(mapping), self.b.rename_columns(mapping)
+        return And(ra, rb) if (ra is not None and rb is not None) else None
     def mask(self, columns):
         return [x and y for x, y in zip(self.a.mask(columns), self.b.mask(columns))]
 
@@ -88,6 +104,9 @@ class Or(Predicate):
     def columns(self):
         ca, cb = self.a.columns(), self.b.columns()
         return None if ca is None or cb is None else ca | cb
+    def rename_columns(self, mapping: dict[str, str]) -> "Predicate | None":
+        ra, rb = self.a.rename_columns(mapping), self.b.rename_columns(mapping)
+        return Or(ra, rb) if (ra is not None and rb is not None) else None
     def mask(self, columns):
         return [x or y for x, y in zip(self.a.mask(columns), self.b.mask(columns))]
 
@@ -95,6 +114,9 @@ class Or(Predicate):
 class Not(Predicate):
     def __init__(self, a): self.a = a
     def columns(self): return self.a.columns()
+    def rename_columns(self, mapping: dict[str, str]) -> "Predicate | None":
+        ra = self.a.rename_columns(mapping)
+        return Not(ra) if ra is not None else None
     def mask(self, columns):
         return [not x for x in self.a.mask(columns)]
 

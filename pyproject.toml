@@ -1,14 +1,14 @@
 [project]
 name = "pyflow"
-version = "0.2.0"
+version = "0.3.0"
 description = "A lightweight, memory-aware, adaptive data processing engine in pure Python"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "PyFlow contributors" }]
-keywords = ["dataframe", "data-processing", "shuffle", "spill", "adaptive-query-execution", "distributed"]
+keywords = ["dataframe", "data-processing", "pure-python", "shuffle", "spill", "adaptive-query-execution", "distributed"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",

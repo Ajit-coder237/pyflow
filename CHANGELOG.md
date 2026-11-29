@@ -10,6 +10,27 @@ All notable changes to this project are documented here. The format follows
 - Open-source project scaffolding: MIT license, contributing guide, code of conduct, security
   policy, issue and pull-request templates, CI and release workflows.
 
+## [0.3.0]
+
+### Added
+- **Logical Query Optimizer** (`pyflow/optimizer.py`): predicate pushdown below projects, joins
+  (with outer-join NULL safety), grouping keys, sorts, and distinct operations; Top-N fusion
+  (`Limit(Sort) -> TopN`); and redundant project folding.
+- **Adaptive Broadcast Hash Join**: uses `broadcast_threshold_bytes` to stream the probe side
+  without shuffling when the build side fits within the threshold.
+- **Complete Relational Operators**: right and outer joins, spillable `distinct()` /
+  `drop_duplicates()`, budgeted external merge `sort()` / `sort_values()`, and bounded-heap Top-N.
+- **Intra-Block Skew Splitting**: `split_block_chunks` splits single-block skewed partitions at
+  chunk granularity.
+- **8-Core Benchmarks**: multi-core scaling and v0.3 mechanism benchmarks in
+  `benchmarks/bench_suite.py` and `docs/RESULTS.md`.
+- **Config Validation**: `PyFlowConfig._validate()` rejects invalid worker counts, chunk sizes,
+  and thresholds.
+
+### Fixed
+- Windows `time.thread_time()` 15.6 ms tick granularity could cause `ZeroDivisionError` in
+  `test_skew_split_reduces_critical_path`; task wall-time statistics now cover fast tasks.
+
 ## [0.2.0]
 
 ### Added
