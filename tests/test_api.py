@@ -3,7 +3,7 @@ import os
 import pytest
 
 import pyflow
-from pyflow import DataFrame, set_config
+from pyflow import DataFrame, PyFlowConfig, set_config
 from pyflow.executor import compute_usecols
 from helpers import assert_same_rows, make_engine, make_people, people_csv, ref_groupby, write_csv
 
@@ -117,7 +117,7 @@ def test_agg_forms_and_errors(data):
     with pytest.raises(ValueError):
         df.groupby()
     with pytest.raises(ValueError, match="Unsupported join"):
-        df.join(df, on="id", how="outer")
+        df.join(df, on="id", how="cross")
 
 
 def test_lambdas_are_rejected_early(data):
