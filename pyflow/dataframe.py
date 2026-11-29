@@ -13,7 +13,7 @@ from .plan import (
     Repartition, Sort, Distinct,
 )
 from .predicate import Column, _coerce
-from .preflight import PreflightReport, analyze_plan_static
+from .preflight import PreflightReport, analyze_plan_static, run_sample_preflight
 from . import config as _config_module
 
 # ----------------------------- default engine --------------------------
@@ -138,33 +138,26 @@ class DataFrame:
 
     def preflight(self, sample_fraction: float = 0.0, ai_audit: bool = False,
                   config: PyFlowConfig | None = None) -> PreflightReport:
-        """Inspect the optimized plan and UDF source without executing worker tasks.
-
-        Stage A does not sample rows or perform AI audits; non-default options are
-        reported so callers do not mistake this static report for runtime analysis.
-        """
+        """Inspect the plan statically, optionally running a bounded CSV sample."""
         if isinstance(sample_fraction, bool) or not isinstance(sample_fraction, (int, float)):
             raise TypeError("sample_fraction must be a number between 0.0 and 1.0")
         if (sample_fraction < 0.0 or sample_fraction > 1.0
                 or not math.isfinite(sample_fraction)):
             raise ValueError("sample_fraction must be between 0.0 and 1.0")
 
-        report = analyze_plan_static(self._plan, config or self._get_config())
-        extra_warnings = []
-        if sample_fraction:
-            extra_warnings.append(
-                "Stage A is static-only; sample_fraction was not used and no rows were sampled."
-            )
+        cfg = config or self._get_config()
+        report = (
+            run_sample_preflight(self._plan, cfg, sample_fraction)
+            if sample_fraction > 0.0
+            else analyze_plan_static(self._plan, cfg)
+        )
         if ai_audit:
-            extra_warnings.append(
+            report.warnings.append(
                 "AI auditing is not implemented in Stage A; no external model was invoked."
             )
-        for warning in extra_warnings:
-            if warning not in report.warnings:
-                report.warnings.append(warning)
-                report.completion_confidence = max(
-                    0.0, round(report.completion_confidence - 0.08, 2)
-                )
+            report.completion_confidence = max(
+                0.0, round(report.completion_confidence - 0.08, 2)
+            )
         return report
 
     # ---- actions -----------------------------------------------------

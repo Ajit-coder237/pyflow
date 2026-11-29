@@ -1,7 +1,9 @@
 """Static preflight plan and UDF inspection tests."""
+import json
+
 import pytest
 
-from pyflow import DataFrame, PreflightReport
+from pyflow import DataFrame, PreflightReport, PyFlowConfig
 from pyflow.executor import Executor
 from pyflow.plan import GroupByAggregate, Join, Repartition, ScanCSV, Sort
 from pyflow.preflight import analyze_plan_static, inspect_udf_callable
@@ -170,9 +172,138 @@ def test_preflight_api_is_static_and_report_summary_is_readable(tmp_path, monkey
     assert "PyFlow Preflight Report" in report.summary()
     assert str(report) == report.summary()
 
-    advisory = df.preflight(sample_fraction=0.1, ai_audit=True)
-    assert any("no rows were sampled" in warning for warning in advisory.warnings)
-    assert any("AI auditing is not implemented" in warning for warning in advisory.warnings)
+
+def test_sample_preflight_estimates_memory_and_reports_summary(tmp_path):
+    source_path = write_csv(
+        str(tmp_path / "sample.csv"), ["key", "value"],
+        [[index, index * 2] for index in range(100)],
+    )
+    report = DataFrame.read_csv(source_path).preflight(
+        sample_fraction=0.1,
+        config=PyFlowConfig(
+            n_workers=2, use_processes=False, memory_budget_bytes=64 << 20,
+            scan_split_bytes=1 << 20,
+        ),
+    )
+
+    assert report.sizing_verdict == "OPTIMAL"
+    assert report.total_source_rows == 100
+    assert report.sample_rows_in == 10
+    assert report.sample_rows_out == 10
+    assert report.estimated_peak_bytes is not None
+    assert "Sample rows: 10 input -> 10 output" in report.summary()
+    assert "sample output/input ratio: 1.00x" in report.summary()
+    assert "Estimated peak memory:" in report.summary()
+
+
+def test_sample_preflight_sizing_verdicts(tmp_path):
+    source_path = write_csv(
+        str(tmp_path / "sizing.csv"), ["value"],
+        [[index] for index in range(100)],
+    )
+    df = DataFrame.read_csv(source_path)
+    too_small = df.preflight(
+        sample_fraction=0.1,
+        config=PyFlowConfig(
+            n_workers=1, use_processes=False, memory_budget_bytes=128,
+            scan_split_bytes=1 << 20,
+        ),
+    )
+    over_provisioned = df.preflight(
+        sample_fraction=0.1,
+        config=PyFlowConfig(
+            n_workers=8, use_processes=False, memory_budget_bytes=1 << 30,
+            scan_split_bytes=1 << 20,
+        ),
+    )
+
+    assert too_small.sizing_verdict == "TOO_SMALL"
+    assert over_provisioned.sizing_verdict == "OVER_PROVISIONED"
+
+
+def test_sample_preflight_reports_join_fanout(tmp_path):
+    left_path = write_csv(
+        str(tmp_path / "fanout-left.csv"), ["key", "left_value"],
+        [[1, index] for index in range(100)],
+    )
+    right_path = write_csv(
+        str(tmp_path / "fanout-right.csv"), ["key", "right_value"],
+        [[1, index] for index in range(100)],
+    )
+    left, right = DataFrame.read_csv(left_path), DataFrame.read_csv(right_path)
+    report = left.join(right, on="key").preflight(
+        sample_fraction=0.1,
+        config=PyFlowConfig(
+            n_workers=2, use_processes=False, memory_budget_bytes=64 << 20,
+            scan_split_bytes=1 << 20,
+        ),
+    )
+
+    assert report.sample_rows_in == 20
+    assert report.sample_rows_out == 100
+    assert report.sample_fanout_ratio == 5.0
+    assert report.sizing_verdict == "OPTIMAL"
+
+
+def test_preflight_ai_audit_warning_and_disabled_telemetry(tmp_path):
+    source_path = write_csv(
+        str(tmp_path / "preflight.csv"), ["value"], [[index] for index in range(10)]
+    )
+    telemetry_path = tmp_path / "preflight" / "events.jsonl"
+    report = DataFrame.read_csv(source_path).preflight(
+        sample_fraction=0.1,
+        ai_audit=True,
+        config=PyFlowConfig(
+            n_workers=1, use_processes=False, telemetry_path=str(telemetry_path),
+        ),
+    )
+
+    assert report.sample_rows_in == 1
+    assert any("AI auditing is not implemented" in warning for warning in report.warnings)
+    assert not telemetry_path.exists()
+
+
+def test_execution_telemetry_writes_success_and_failure_jsonl(tmp_path):
+    left_path, right_path = _write_inputs(tmp_path)
+    telemetry_path = tmp_path / "nested" / "runs.jsonl"
+    config = PyFlowConfig(
+        n_workers=1, use_processes=False, telemetry_path=str(telemetry_path),
+        scan_split_bytes=1 << 20,
+    )
+    left, right = DataFrame.read_csv(left_path), DataFrame.read_csv(right_path)
+
+    with Executor(config=config) as engine:
+        rows = left.join(right, on="key").collect(engine)
+        assert len(rows) == 1
+        assert left.count(engine) == 2
+        with pytest.raises(RuntimeError):
+            left.select("missing").collect(engine)
+
+    records = [json.loads(line) for line in telemetry_path.read_text().splitlines()]
+    assert [record["status"] for record in records] == [
+        "SUCCESS", "SUCCESS", "FAILED"
+    ]
+    assert records[0]["operators"]["Join"] == 1
+    assert records[0]["join_strategies"] == ["broadcast"]
+    assert records[0]["rows_out"] == 1
+    assert records[1]["rows_out"] == 2
+    assert records[2]["rows_out"] == 0
+    for record in records:
+        assert {
+            "timestamp", "operators", "join_strategies", "spill_bytes", "spill_count",
+            "task_wall_max", "task_wall_sum", "num_workers", "task_budget",
+        } <= record.keys()
+
+
+def test_telemetry_none_creates_no_file_and_path_is_validated(tmp_path):
+    source_path, _ = _write_inputs(tmp_path)
+    path = tmp_path / "unused.jsonl"
+    with Executor(config=PyFlowConfig(n_workers=1, use_processes=False)) as engine:
+        DataFrame.read_csv(source_path).collect(engine)
+    assert not path.exists()
+
+    with pytest.raises(ValueError, match="jsonl"):
+        PyFlowConfig(telemetry_path=str(tmp_path / "events.txt"))
 
 
 @pytest.mark.parametrize(

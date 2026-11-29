@@ -3,12 +3,20 @@ from __future__ import annotations
 
 import ast
 import csv
+import copy
 import inspect
+import math
+import os
+import pickle
+import sys
+import tempfile
 import textwrap
+import tracemalloc
 from dataclasses import dataclass, field
 from typing import Literal
 
 from .config import PyFlowConfig
+from .executor import Executor
 from .io import read_header
 from .optimizer import optimize
 from .plan import (
@@ -26,7 +34,7 @@ _RISKY_MODULES = {"requests", "urllib", "subprocess", "socket"}
 
 @dataclass
 class PreflightReport:
-    """Static-only execution advice; no row data is sampled or materialized."""
+    """Static plan findings and optional sampled sizing estimates."""
 
     stages: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -34,6 +42,12 @@ class PreflightReport:
     sizing_verdict: str = "STATIC_ONLY"
     estimated_peak_bytes: int | None = None
     completion_confidence: float = 1.0
+    total_source_rows: int | None = None
+    total_source_bytes: int | None = None
+    sample_rows_in: int | None = None
+    sample_rows_out: int | None = None
+    sample_fanout_ratio: float | None = None
+    effective_sample_fraction: float | None = None
 
     def __post_init__(self):
         verdicts = {"STATIC_ONLY", "TOO_SMALL", "OPTIMAL", "OVER_PROVISIONED"}
@@ -43,19 +57,38 @@ class PreflightReport:
             raise ValueError("estimated_peak_bytes must be non-negative or None")
         if not 0.0 <= self.completion_confidence <= 1.0:
             raise ValueError("completion_confidence must be between 0.0 and 1.0")
+        for name in ("total_source_rows", "total_source_bytes", "sample_rows_in",
+                     "sample_rows_out"):
+            value = getattr(self, name)
+            if value is not None and value < 0:
+                raise ValueError(f"{name} must be non-negative or None")
+        if (self.sample_fanout_ratio is not None
+                and (not math.isfinite(self.sample_fanout_ratio)
+                     or self.sample_fanout_ratio < 0.0)):
+            raise ValueError("sample_fanout_ratio must be finite and non-negative")
+        if (self.effective_sample_fraction is not None
+                and not 0.0 <= self.effective_sample_fraction <= 1.0):
+            raise ValueError("effective_sample_fraction must be between 0.0 and 1.0")
 
     def summary(self) -> str:
-        estimated = (
-            f"{self.estimated_peak_bytes:,} bytes"
-            if self.estimated_peak_bytes is not None else "not estimated (static analysis)"
-        )
+        estimated = (_format_bytes(self.estimated_peak_bytes)
+                     if self.estimated_peak_bytes is not None
+                     else "not estimated (static analysis)")
         lines = [
             "PyFlow Preflight Report",
             f"Sizing verdict: {self.sizing_verdict}",
             f"Estimated peak memory: {estimated}",
             f"Completion confidence: {self.completion_confidence:.0%}",
-            f"Stages ({len(self.stages)}):",
         ]
+        if self.sample_rows_in is not None and self.sample_rows_out is not None:
+            sample = (f"Sample rows: {self.sample_rows_in:,} input -> "
+                      f"{self.sample_rows_out:,} output")
+            if self.sample_fanout_ratio is not None:
+                sample += f"; sample output/input ratio: {self.sample_fanout_ratio:.2f}x"
+            if self.effective_sample_fraction is not None:
+                sample += f"; effective fraction: {self.effective_sample_fraction:.1%}"
+            lines.append(sample)
+        lines.append(f"Stages ({len(self.stages)}):")
         if not self.stages:
             lines.append("  (none)")
         for stage in self.stages:
@@ -380,3 +413,222 @@ def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> P
 
 def _node_operator(node: PlanNode) -> str:
     return getattr(node, "name", type(node).__name__)
+
+
+def _format_bytes(value: int) -> str:
+    amount = float(value)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if amount < 1024.0 or unit == "TB":
+            return f"{amount:,.1f} {unit}" if unit != "B" else f"{value:,} B"
+        amount /= 1024.0
+
+
+def _csv_data_rows(path: str, delimiter: str) -> int:
+    with open(path, newline="", encoding="utf-8-sig") as source:
+        reader = csv.reader(source, delimiter=delimiter)
+        next(reader, None)
+        return sum(1 for row in reader if row)
+
+
+def _deep_size(value, seen: set[int] | None = None) -> int:
+    seen = set() if seen is None else seen
+    value_id = id(value)
+    if value_id in seen:
+        return 0
+    seen.add(value_id)
+    size = sys.getsizeof(value)
+    if isinstance(value, dict):
+        size += sum(_deep_size(key, seen) + _deep_size(item, seen)
+                    for key, item in value.items())
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        size += sum(_deep_size(item, seen) for item in value)
+    return size
+
+
+def _sample_csv(path: str, delimiter: str, sample_path: str,
+                total_rows: int, fraction: float) -> tuple[int, int, int]:
+    header, _ = read_header(path, delimiter)
+    sample_rows = min(total_rows, max(1, int(total_rows * fraction))) if total_rows else 0
+    deep_bytes = pickle_bytes = 0
+    with open(path, newline="", encoding="utf-8-sig") as source, \
+            open(sample_path, "w", newline="", encoding="utf-8") as target:
+        reader = csv.reader(source, delimiter=delimiter)
+        writer = csv.writer(target, delimiter=delimiter)
+        next(reader, None)
+        writer.writerow(header)
+        row_index = sample_index = 0
+        target_index = (
+            (2 * sample_index + 1) * total_rows // (2 * sample_rows)
+            if sample_rows else total_rows
+        )
+        for row in reader:
+            if not row:
+                continue
+            if row_index == target_index:
+                writer.writerow(row)
+                deep_bytes += _deep_size(row)
+                pickle_bytes += len(pickle.dumps(row, protocol=pickle.HIGHEST_PROTOCOL))
+                sample_index += 1
+                target_index = (
+                    (2 * sample_index + 1) * total_rows // (2 * sample_rows)
+                    if sample_index < sample_rows else total_rows
+                )
+            row_index += 1
+    if sample_index != sample_rows:
+        raise ValueError(
+            f"CSV source {path!r} changed while sampling: expected {sample_rows} "
+            f"rows but sampled {sample_index}"
+        )
+    return sample_rows, deep_bytes, pickle_bytes
+
+
+def _output_footprint(parts) -> tuple[int, int]:
+    deep_bytes = pickle_bytes = 0
+    seen: set[int] = set()
+    for part in parts:
+        for chunk in part.iter_chunks():
+            deep_bytes += _deep_size(chunk.columns, seen)
+            pickle_bytes += len(pickle.dumps(chunk, protocol=pickle.HIGHEST_PROTOCOL))
+    return deep_bytes, pickle_bytes
+
+
+def run_sample_preflight(plan: PlanNode, config: PyFlowConfig,
+                         sample_fraction: float = 0.01) -> PreflightReport:
+    """Run a bounded, deterministic CSV sample through a local executor."""
+    if (isinstance(sample_fraction, bool)
+            or not isinstance(sample_fraction, (int, float))):
+        raise TypeError("sample_fraction must be a number between 0.0 and 1.0")
+    if (not math.isfinite(sample_fraction)
+            or not 0.0 < sample_fraction <= 1.0):
+        raise ValueError("sample_fraction must be greater than 0.0 and at most 1.0")
+
+    report = analyze_plan_static(plan, config)
+    optimized = optimize(plan)
+    scans = [node for node in _iter_nodes(optimized) if isinstance(node, ScanCSV)]
+    if not scans:
+        report.warnings.append(
+            "Sample sizing requires a CSV scan source; no sample was executed."
+        )
+        report.completion_confidence = max(
+            0.0, round(report.completion_confidence - 0.08, 2)
+        )
+        return report
+
+    source_info: dict[tuple[str, str, bool | None], tuple[str, int, int, int, int]] = {}
+    with tempfile.TemporaryDirectory(prefix="pyflow-preflight-") as sample_dir:
+        sampled_paths: dict[tuple[str, str, bool | None], str] = {}
+        total_rows = total_bytes = sample_rows_in = 0
+        input_deep_bytes = input_pickle_bytes = 0
+        for scan in scans:
+            key = (os.path.abspath(scan.path), scan.delimiter, scan.multiline)
+            if key not in source_info:
+                rows = _csv_data_rows(scan.path, scan.delimiter)
+                source_bytes = os.path.getsize(scan.path)
+                sample_path = os.path.join(sample_dir, f"source-{len(source_info)}.csv")
+                sampled_rows, deep_bytes, pickle_bytes = _sample_csv(
+                    scan.path, scan.delimiter, sample_path, rows, sample_fraction
+                )
+                source_info[key] = (
+                    sample_path, rows, source_bytes, sampled_rows, deep_bytes
+                )
+                input_deep_bytes += deep_bytes
+                input_pickle_bytes += pickle_bytes
+            sample_path, rows, source_bytes, sampled_rows, _deep_bytes = source_info[key]
+            sampled_paths[key] = sample_path
+            total_rows += rows
+            total_bytes += source_bytes
+            sample_rows_in += sampled_rows
+
+        sample_plan = copy.deepcopy(optimized)
+        for node in _iter_nodes(sample_plan):
+            if isinstance(node, ScanCSV):
+                key = (os.path.abspath(node.path), node.delimiter, node.multiline)
+                node.path = sampled_paths[key]
+
+        sample_config = config.copy(
+            n_workers=1,
+            use_processes=False,
+            telemetry_path=None,
+            shuffle_dir=sample_dir,
+        )
+        parts = []
+        tracing_started = not tracemalloc.is_tracing()
+        if tracing_started:
+            tracemalloc.start()
+        traced_peak = 0
+        try:
+            with Executor(config=sample_config) as executor:
+                parts = executor.eval(sample_plan)
+                rows_out = sum(part.nrows for part in parts)
+                output_deep_bytes, output_pickle_bytes = _output_footprint(parts)
+                if tracing_started:
+                    _current, traced_peak = tracemalloc.get_traced_memory()
+        finally:
+            for part in parts:
+                part.remove_files()
+            if tracing_started:
+                tracemalloc.stop()
+
+        sample_peak_bytes = max(
+            1, traced_peak, input_deep_bytes, input_pickle_bytes,
+            output_deep_bytes, output_pickle_bytes,
+        )
+        effective_fraction = (
+            min(1.0, sample_rows_in / total_rows) if total_rows else 1.0
+        )
+        projected_peak = math.ceil(sample_peak_bytes / effective_fraction)
+        workers = max(1, config.n_workers)
+        projected_per_worker = projected_peak / workers
+        task_budget = (
+            config.memory_budget_bytes // workers
+            if config.memory_budget_bytes is not None else None
+        )
+
+        report.total_source_rows = total_rows
+        report.total_source_bytes = total_bytes
+        report.sample_rows_in = sample_rows_in
+        report.sample_rows_out = rows_out
+        report.effective_sample_fraction = effective_fraction
+        report.sample_fanout_ratio = rows_out / max(1, sample_rows_in)
+        report.estimated_peak_bytes = projected_peak
+
+        if task_budget is None:
+            report.sizing_verdict = "STATIC_ONLY"
+            report.warnings.append(
+                f"Sampled {sample_rows_in:,} of {total_rows:,} source rows and projected "
+                f"peak memory at {_format_bytes(projected_peak)}, but memory_budget_bytes "
+                "is unset so sizing cannot be classified."
+            )
+        elif projected_per_worker > 0.85 * task_budget:
+            report.sizing_verdict = "TOO_SMALL"
+            recommended = math.ceil(projected_per_worker / 0.85 * workers)
+            report.warnings.append(
+                f"Projected per-worker peak {_format_bytes(math.ceil(projected_per_worker))} "
+                f"exceeds 85% of the {_format_bytes(task_budget)} task budget; increase "
+                f"memory_budget_bytes to about {_format_bytes(recommended)} or reduce "
+                "the sampled workload."
+            )
+        elif projected_per_worker < 0.10 * task_budget and workers > 2:
+            report.sizing_verdict = "OVER_PROVISIONED"
+            report.warnings.append(
+                f"Projected per-worker peak {_format_bytes(math.ceil(projected_per_worker))} "
+                f"is below 10% of the {_format_bytes(task_budget)} task budget; consider "
+                "reducing n_workers for this workload."
+            )
+        else:
+            report.sizing_verdict = "OPTIMAL"
+            report.warnings.append(
+                f"Projected per-worker peak {_format_bytes(math.ceil(projected_per_worker))} "
+                "fits the configured task budget; the current sizing is reasonable."
+            )
+
+        confidence_delta = {
+            "TOO_SMALL": -0.15,
+            "OVER_PROVISIONED": -0.05,
+            "OPTIMAL": 0.05,
+            "STATIC_ONLY": -0.02,
+        }[report.sizing_verdict]
+        report.completion_confidence = round(
+            max(0.0, min(1.0, report.completion_confidence + confidence_delta)), 2
+        )
+    return report
