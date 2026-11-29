@@ -1,0 +1,22 @@
+name: Benchmark result
+description: Share results from a multi-core or different machine
+labels: [benchmark]
+body:
+  - type: input
+    id: hw
+    attributes:
+      label: Hardware
+      placeholder: "8-core Ryzen, 32 GB RAM, NVMe SSD"
+    validations: { required: true }
+  - type: input
+    id: sw
+    attributes:
+      label: Software
+      placeholder: "Python 3.12.3, Linux 6.8, pandas 3.0, DuckDB 2.0"
+    validations: { required: true }
+  - type: textarea
+    id: results
+    attributes:
+      label: Output of benchmarks/bench_suite.py
+      description: Paste the table or attach the JSON from benchmarks/results/.
+    validations: { required: true }

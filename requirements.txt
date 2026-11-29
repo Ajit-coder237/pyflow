@@ -1,0 +1,8 @@
+# Runtime: none (pure standard library).
+# Development / tests:
+pytest>=7.0
+ruff>=0.5
+# Only needed for benchmarks/:
+pandas
+duckdb
+psutil

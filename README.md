@@ -1,0 +1,211 @@
+<div align="center">
+
+# PyFlow
+
+**An adaptive, memory-aware data-processing engine in pure Python — zero runtime dependencies.**
+
+[![CI](https://github.com/yourname/pyflow/actions/workflows/ci.yml/badge.svg)](https://github.com/yourname/pyflow/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Status](https://img.shields.io/badge/status-alpha-orange)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+
+</div>
+
+PyFlow is a lazy DataFrame API on top of a real execution engine, small enough to read in
+an afternoon. It exists to explore *how* engines like Spark and DuckDB handle shuffle, skew,
+spilling and failures, and to make those mechanisms easy to study, test and extend.
+
+> **Honest positioning.** PyFlow is **not** faster than pandas or DuckDB on one machine
+> (about 1–4x slower than pandas, 5–25x slower than DuckDB in our measurements). Its value is
+> the mechanisms and their measured trade-offs, plus a codebase you can actually read.
+> See [docs/RESULTS.md](docs/RESULTS.md) for every number and caveat.
+
+## Table of contents
+
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Usage](#usage)
+- [How it works](#how-it-works)
+- [What changed from v0.1](#what-changed-from-v01-and-why)
+- [Configuration](#configuration-pyflowconfig)
+- [Distributed mode](#distributed-mode)
+- [Benchmarks and results](#benchmarks-and-results)
+- [Project layout](#project-layout)
+- [Limitations](#limitations-read-these)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
+
+## Features
+
+- **Lazy DataFrame API**: `filter`, `select`, `map`, `with_column`, `join` (inner/left), `groupby().agg()`, `limit`, `repartition`, `explain()`, `to_pandas()`.
+- **Fused streaming pipelines**: narrow operations run chunk by chunk on workers.
+- **Parallel CSV scan**: byte-range splits with file-wide type inference.
+- **Column pruning**: only the columns a query needs are parsed, including through joins.
+- **Adaptive shuffle**: partitions are coalesced and skewed join partitions are split, driven by
+  *measured* bucket sizes (the idea behind Spark's adaptive query execution).
+- **Budgeted spilling**: Grace-style hash partitioning to disk under a memory budget.
+- **Schedulers**: thread pool, process pool, or TCP workers, with retries and crash recovery.
+- **SQL NULL semantics** in joins and aggregates.
+- **Well tested**: 143 tests, including randomised comparison against reference
+  implementations and fault injection ([docs/VALIDATION.md](docs/VALIDATION.md)).
+
+## Quick start
+
+Requires Python 3.10 or newer. No runtime dependencies.
+
+```bash
+git clone https://github.com/yourname/pyflow.git
+cd pyflow
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"            # add ".[bench]" for pandas / duckdb / psutil
+pytest                             # 143 tests, ~10 s
+python run_demo.py                 # end-to-end demo on generated data
+```
+
+## Usage
+
+```python
+from pyflow import DataFrame, set_config
+set_config(n_workers=4, memory_budget_bytes=512 << 20)
+
+df   = DataFrame.read_csv("data/employees.csv")
+dept = DataFrame.read_csv("data/dept.csv")
+
+(df.filter(df["age"] > 25)
+   .join(dept, on="department")                       # smaller table on the right
+   .groupby("department")
+   .agg(avg_pay=("salary", "mean"), n=("*", "count"))
+   .show())
+
+df.groupby("department").explain()                    # plan + which columns get parsed
+```
+
+## How it works
+
+1. **Plan**: a lazy logical plan is built; the optimizer prunes unused columns.
+2. **Scan and map**: CSV byte ranges are scanned in parallel; narrow ops are fused into one
+   streaming task per range. Shuffle stages hash rows into many fine-grained buckets using a
+   process-stable hash (Python's built-in `hash()` of strings differs per process).
+3. **Adaptive planning**: after the map side finishes, measured bucket sizes decide how many
+   reduce tasks to run: small buckets are coalesced, skewed join buckets are split.
+4. **Reduce**: reducers merge buckets in parallel; when a memory budget is set, map output,
+   reducers and results spill to disk through Grace-style partitioning.
+5. **Fault tolerance**: lost worker processes are replaced and their tasks re-run; a dead
+   TCP worker's tasks are re-queued on other workers.
+
+Deeper treatment: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## What changed from v0.1 (and why)
+
+| Area | v0.1 | v0.2 |
+|---|---|---|
+| Narrow ops | one stage each; data bounced through the driver | fused, streaming, run on workers |
+| CSV scan | sequential in the driver | parallel byte ranges, file-wide type inference |
+| Shuffle hash | `hash()` in driver | process-stable hash (required once workers hash) |
+| Reduce side | merged in the driver | parallel reduce tasks on workers |
+| Partitioning | fixed `num_partitions` | **adaptive**: coalesce from measured sizes, split skewed joins |
+| Memory | `memory_budget_bytes` unused | **enforced**: map/reduce/outputs spill to disk |
+| `limit(n)` | per-partition (wrong) | global, ordered, stops scanning early |
+| Joins | NULL keys matched | SQL semantics (NULL never matches); columnar hash join |
+| Aggregates | one per column | named / multi-agg, global `agg()`, `count('*')`, NULL-aware |
+| Optimizer | none | column pruning; `explain()` |
+| Remote | round-robin, any failure = retry same batch | pull-based queue, dead-worker recovery, HMAC auth, handshake |
+| Local pool | crashed worker = job dies | pool rebuilt, lost tasks re-run |
+| Tests | 7 | 143 (randomised vs reference, fault injection, process mode) |
+
+## Configuration (`PyFlowConfig`)
+
+| Field | Default | Meaning |
+|---|---|---|
+| `n_workers`, `use_processes` | cpu-1, True | pool size; processes = real parallelism |
+| `chunk_size` | 50 000 | rows per chunk (streaming unit) |
+| `scan_split_bytes` | auto | CSV byte-range size (4–64 MB auto) |
+| `adaptive` | True | coalescing + skew handling; False = static `num_partitions` |
+| `initial_buckets` | 64 | fine-grained shuffle buckets before coalescing |
+| `target_partition_bytes` / `min_partition_bytes` | 64 MB / 1 MB | AQE-style advisory size |
+| `skew_factor` / `skew_min_bytes` | 3.0 / 8 MB | skew rule |
+| `memory_budget_bytes` | None | total spill budget across workers |
+| `column_pruning` | True | parse only needed columns |
+
+Settings belong to the **engine** (`Executor(config=...)`) or to `set_config(...)` for
+the shared default engine; plans don't capture them.
+
+## Distributed mode
+
+```bash
+python -m pyflow.distributed --port 9001 --procs 2 --token s3cret    # on each machine
+```
+```python
+from pyflow import Executor, RemoteScheduler, PyFlowConfig, DataFrame
+sched = RemoteScheduler([("10.0.0.5", 9001), ("10.0.0.6", 9001)], token="s3cret")
+with Executor(scheduler=sched, config=PyFlowConfig(chunk_size=50_000)) as eng:
+    df = DataFrame.read_csv("/shared/employees.csv")      # path must be readable by workers
+    df.groupby("department").agg(n=("*", "count")).show(engine=eng)
+```
+**Security:** tasks are pickled; unpickling runs code. Use only on trusted networks.
+See `docs/ARCHITECTURE.md`. Remote mode has no shared filesystem, so shuffle data goes
+through the driver and memory-budget spilling is off.
+
+## Benchmarks and results
+
+```bash
+pip install -e ".[bench]"
+python benchmarks/gen_data.py --rows 1000000 --out-dir data
+python benchmarks/bench_suite.py --data data --reps 3 --experiments all
+python benchmarks/bench_fault.py
+```
+
+Measured results, hardware, and caveats are in [docs/RESULTS.md](docs/RESULTS.md). The numbers
+there came from a **single-core** VM, so parallel speed-up is modelled, not measured. **Re-running
+`benchmarks/bench_suite.py` on a multi-core machine and sending the results is one of the most
+valuable contributions you can make.** A research write-up draft lives in
+[paper/PAPER.md](paper/PAPER.md).
+
+## Project layout
+
+```
+pyflow/          engine: dataframe.py (API), plan.py, executor.py, tasks.py, scheduler.py,
+                 distributed.py, io.py, predicate.py, aggregations.py, hashing.py, config.py
+tests/           pytest suite (correctness, adaptive, spill, fault, process mode, API)
+benchmarks/      data generator and benchmark harness, plus recorded results
+docs/            ARCHITECTURE.md, RESULTS.md, VALIDATION.md
+paper/           research write-up draft
+run_demo.py      runnable end-to-end example
+```
+
+## Limitations (read these)
+
+Pure-Python row processing is far slower than DuckDB/pandas on one machine; CSV only;
+inner/left joins only; no sort or window functions; output order is unspecified; the memory
+budget is a soft target (the interpreter baseline sets a floor); remote mode is trust-based and
+was tested on loopback only. Full list in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Roadmap
+
+Good places to help (see also the issue tracker):
+
+- [ ] Multi-core and multi-machine benchmark runs, and a Spark / Dask baseline
+- [ ] Row-level skew splitting (salting) for hot keys inside one map block
+- [ ] Columnar typed arrays (`array` / NumPy) to cut per-value overhead
+- [ ] Sort and window operators; more join types
+- [ ] Parquet input
+- [ ] Shared-storage shuffle service so remote mode can spill
+- [ ] Windows and macOS test coverage for the process and TCP schedulers
+
+## Contributing
+
+Contributions of all sizes are welcome: bug reports, tests, docs, benchmarks, features.
+Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md)
+first. Look for issues labelled `good first issue`.
+
+## Security
+
+Distributed mode unpickles tasks, which executes code. Never expose workers to untrusted
+networks. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE) © PyFlow contributors

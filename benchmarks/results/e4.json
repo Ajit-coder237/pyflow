@@ -1,0 +1,221 @@
+[
+ {
+  "engine": "pyflow",
+  "case": "groupby_highcard",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2
+  },
+  "seconds": 6.4283,
+  "peak_rss_mb": 249.5,
+  "startup_s": 0.126,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0001,
+    "wall": 0.1254
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 8,
+    "task_cpu_max": 0.5953,
+    "task_cpu_sum": 4.3972,
+    "wall": 4.8457
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 6,
+    "task_cpu_max": 0.3019,
+    "task_cpu_sum": 1.446,
+    "wall": 1.5642,
+    "buckets": 64,
+    "shuffle_bytes": 350000000,
+    "disk_shuffle_bytes": 350000000
+   }
+  ],
+  "all_seconds": [
+   6.4283
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_highcard",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "memory_budget_bytes": 134217728
+  },
+  "seconds": 6.0317,
+  "peak_rss_mb": 242.7,
+  "startup_s": 0.08,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "wall": 0.0801
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 8,
+    "task_cpu_max": 0.5219,
+    "task_cpu_sum": 4.0777,
+    "wall": 4.4014
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 6,
+    "task_cpu_max": 0.289,
+    "task_cpu_sum": 1.5053,
+    "wall": 1.6163,
+    "buckets": 64,
+    "shuffle_bytes": 350000000,
+    "disk_shuffle_bytes": 350000000
+   }
+  ],
+  "all_seconds": [
+   6.0317
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_highcard",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "memory_budget_bytes": 67108864
+  },
+  "seconds": 7.4302,
+  "peak_rss_mb": 215.0,
+  "startup_s": 0.093,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0001,
+    "wall": 0.0924
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 8,
+    "task_cpu_max": 0.4666,
+    "task_cpu_sum": 3.6221,
+    "wall": 3.9318
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 6,
+    "task_cpu_max": 0.6468,
+    "task_cpu_sum": 3.2593,
+    "wall": 3.4843,
+    "buckets": 64,
+    "shuffle_bytes": 350000000,
+    "disk_shuffle_bytes": 350000000
+   }
+  ],
+  "all_seconds": [
+   7.4302
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_highcard",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "memory_budget_bytes": 33554432
+  },
+  "seconds": 7.6458,
+  "peak_rss_mb": 141.5,
+  "startup_s": 0.089,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0001,
+    "wall": 0.0885
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 8,
+    "task_cpu_max": 0.4743,
+    "task_cpu_sum": 3.6461,
+    "wall": 3.9657
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 6,
+    "task_cpu_max": 0.6833,
+    "task_cpu_sum": 3.4133,
+    "wall": 3.6654,
+    "buckets": 64,
+    "shuffle_bytes": 350000000,
+    "disk_shuffle_bytes": 350000000
+   }
+  ],
+  "all_seconds": [
+   7.6458
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_highcard",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "memory_budget_bytes": 16777216
+  },
+  "seconds": 6.9185,
+  "peak_rss_mb": 120.5,
+  "startup_s": 0.09,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0001,
+    "wall": 0.0898
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 8,
+    "task_cpu_max": 0.3981,
+    "task_cpu_sum": 3.1038,
+    "wall": 3.3743
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 6,
+    "task_cpu_max": 0.6424,
+    "task_cpu_sum": 3.226,
+    "wall": 3.5251,
+    "buckets": 64,
+    "shuffle_bytes": 350000000,
+    "disk_shuffle_bytes": 350000000
+   }
+  ],
+  "all_seconds": [
+   6.9185
+  ]
+ }
+]

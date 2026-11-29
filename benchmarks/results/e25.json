@@ -1,0 +1,234 @@
+[
+ {
+  "engine": "pyflow",
+  "case": "tiny_groupby",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "adaptive": false,
+   "num_partitions": 64
+  },
+  "seconds": 0.0149,
+  "peak_rss_mb": 64.5,
+  "startup_s": 0.095,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0001,
+    "wall": 0.095
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 1,
+    "task_cpu_max": 0.0007,
+    "task_cpu_sum": 0.0007,
+    "wall": 0.0023
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 64,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0008,
+    "wall": 0.0122,
+    "buckets": 64,
+    "shuffle_bytes": 4800,
+    "disk_shuffle_bytes": 4800
+   }
+  ],
+  "all_seconds": [
+   0.0148,
+   0.0149,
+   0.016
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "tiny_groupby",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "adaptive": false,
+   "num_partitions": 200
+  },
+  "seconds": 0.0418,
+  "peak_rss_mb": 67.0,
+  "startup_s": 0.09,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0001,
+    "wall": 0.0894
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 1,
+    "task_cpu_max": 0.0008,
+    "task_cpu_sum": 0.0008,
+    "wall": 0.0023
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 200,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0018,
+    "wall": 0.0386,
+    "buckets": 200,
+    "shuffle_bytes": 4800,
+    "disk_shuffle_bytes": 4800
+   }
+  ],
+  "all_seconds": [
+   0.0356,
+   0.0418,
+   0.0424
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "tiny_groupby",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "adaptive": true
+  },
+  "seconds": 0.0036,
+  "peak_rss_mb": 56.6,
+  "startup_s": 0.089,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0001,
+    "wall": 0.0884
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 1,
+    "task_cpu_max": 0.001,
+    "task_cpu_sum": 0.001,
+    "wall": 0.0027
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 1,
+    "task_cpu_max": 0.0002,
+    "task_cpu_sum": 0.0002,
+    "wall": 0.0005,
+    "buckets": 64,
+    "shuffle_bytes": 4800,
+    "disk_shuffle_bytes": 4800
+   }
+  ],
+  "all_seconds": [
+   0.0034,
+   0.0036,
+   0.0036
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_mean",
+  "cfg": {
+   "use_processes": false,
+   "n_workers": 1,
+   "column_pruning": false
+  },
+  "seconds": 2.5405,
+  "peak_rss_mb": 85.4,
+  "startup_s": 0.001,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0001,
+    "wall": 0.0003
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 4,
+    "task_cpu_max": 0.6536,
+    "task_cpu_sum": 2.392,
+    "wall": 2.5312
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 1,
+    "task_cpu_max": 0.0002,
+    "task_cpu_sum": 0.0002,
+    "wall": 0.0002,
+    "buckets": 64,
+    "shuffle_bytes": 19200,
+    "disk_shuffle_bytes": 0
+   }
+  ],
+  "all_seconds": [
+   2.4814,
+   2.5405,
+   2.682
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "groupby_mean",
+  "cfg": {
+   "use_processes": false,
+   "n_workers": 1,
+   "column_pruning": true
+  },
+  "seconds": 1.474,
+  "peak_rss_mb": 62.8,
+  "startup_s": 0.001,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "wall": 0.0003
+   },
+   {
+    "stage": 2,
+    "kind": "map-agg",
+    "tasks": 4,
+    "task_cpu_max": 0.3673,
+    "task_cpu_sum": 1.3805,
+    "wall": 1.4663
+   },
+   {
+    "stage": 2,
+    "kind": "reduce-agg",
+    "tasks": 1,
+    "task_cpu_max": 0.0002,
+    "task_cpu_sum": 0.0002,
+    "wall": 0.0002,
+    "buckets": 64,
+    "shuffle_bytes": 19200,
+    "disk_shuffle_bytes": 0
+   }
+  ],
+  "all_seconds": [
+   1.4718,
+   1.474,
+   1.5183
+  ]
+ }
+]

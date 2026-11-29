@@ -1,0 +1,542 @@
+"""Driver-side DAG executor.
+
+* Narrow nodes (filter/project/map/with_column) are *fused* with their source into a
+  single streaming task per partition; the driver never sees intermediate data.
+* Wide nodes (groupby / join / repartition) run as  map stage -> shuffle -> reduce
+  stage.  Map tasks hash rows/partials into many fine-grained buckets and report
+  their sizes; the driver then plans the reduce side from *measured* sizes
+  (adaptive partition coalescing and skew-join splitting, after Spark AQE).
+* Optional memory budget: map outputs and reducers spill to disk (Grace-style
+  partitioning) instead of growing without bound.
+"""
+from __future__ import annotations
+import math
+import os
+import shutil
+import statistics
+import tempfile
+import time
+import uuid
+import warnings
+
+from .config import PyFlowConfig
+from .plan import (
+    PlanNode, ScanCSV, Filter, Project, MapRows, WithColumn, Limit,
+    GroupByAggregate, Join, Repartition,
+)
+from .scheduler import LocalScheduler, Task
+from .tasks import (
+    Partition, join_schema, reduce_agg_task, reduce_concat_task, reduce_join_task,
+    stage_task, timed,
+)
+from . import io as pio
+
+_NARROW = (Filter, Project, MapRows, WithColumn)
+
+
+# ----------------------------- planning helpers ------------------------
+def schema_of(node: PlanNode, header_fn) -> list[str] | None:
+    """Output column names of a plan node, or None if not statically known."""
+    if isinstance(node, ScanCSV):
+        return list(header_fn(node))
+    if isinstance(node, (Filter, Limit, Repartition)):
+        return schema_of(node.children[0], header_fn)
+    if isinstance(node, Project):
+        return list(node.columns)
+    if isinstance(node, WithColumn):
+        cs = schema_of(node.children[0], header_fn)
+        if cs is None:
+            return None
+        return cs if node.column_name in cs else cs + [node.column_name]
+    if isinstance(node, GroupByAggregate):
+        return list(node.keys) + [o for o, _c, _f in node.specs]
+    if isinstance(node, Join):
+        ls, rs = (schema_of(c, header_fn) for c in node.children)
+        return None if ls is None or rs is None else join_schema(ls, rs, node.on)[0]
+    return None                                    # MapRows: unknown
+
+
+def compute_usecols(root: PlanNode, root_needs_all: bool = True,
+                    header_fn=None) -> dict[int, set | None]:
+    """Column pruning: which columns of each ScanCSV does the plan actually use?
+
+    Returns {id(scan): set(columns) | None}; None means 'all'. Opaque user code
+    (map/with_column functions, callable predicates) disables pruning below it.
+    With ``header_fn`` (scan -> column names) requirements also flow through joins:
+    each side is asked only for the join keys plus the output columns that came
+    from it (colliding names keep their ``_right`` suffix, so the left copy of a
+    collided column is retained whenever the right copy is needed)."""
+    need: dict[int, set | None] = {}
+
+    def merge(scan, req):
+        k = id(scan)
+        if k in need:
+            cur = need[k]
+            need[k] = None if (cur is None or req is None) else (cur | req)
+        else:
+            need[k] = None if req is None else set(req)
+
+    def visit(node, req):
+        if isinstance(node, ScanCSV):
+            merge(node, req)
+        elif isinstance(node, Filter):
+            p = node.predicate.columns()
+            visit(node.children[0], None if (req is None or p is None) else req | p)
+        elif isinstance(node, Project):
+            visit(node.children[0], set(node.columns))
+        elif isinstance(node, GroupByAggregate):
+            cols = set(node.keys) | {c for _o, c, _f in node.specs if c != "*"}
+            visit(node.children[0], cols)
+        elif isinstance(node, Limit):
+            visit(node.children[0], req)
+        elif isinstance(node, Join) and header_fn is not None and req is not None:
+            ls, rs = (schema_of(c, header_fn) for c in node.children)
+            if ls is None or rs is None:
+                visit(node.children[0], None)
+                visit(node.children[1], None)
+                return
+            on = set(node.on)
+            back = {(c if c not in ls else f"{c}_right"): c for c in rs if c not in on}
+            lreq, rreq = set(on), set(on)
+            for n in req:
+                if n in ls:
+                    lreq.add(n)
+                if n in back:
+                    rreq.add(back[n])
+            lreq |= {c for c in rreq if c in ls}        # keep names that collide
+            visit(node.children[0], lreq)
+            visit(node.children[1], rreq)
+        else:  # MapRows, WithColumn, Repartition, unresolved Join: need every input column
+            for c in node.children:
+                visit(c, None)
+
+    visit(root, None if root_needs_all else set())
+    return need
+
+
+def coalesce_target(total: int, cfg: PyFlowConfig, n_workers: int) -> float:
+    """Advisory reduce-partition size: total/n_workers clamped to [min, target]."""
+    return max(cfg.min_partition_bytes,
+               min(cfg.target_partition_bytes, total / max(1, n_workers)))
+
+
+def plan_groups(sizes: list[int], cfg: PyFlowConfig, n_workers: int) -> list[list[int]]:
+    """Group *contiguous* shuffle buckets into reduce partitions (AQE coalescing).
+
+    Target size = total/n_workers (to keep every worker busy), clamped to
+    [min_partition_bytes, target_partition_bytes]. Tiny shuffles collapse to one
+    task; big ones are capped at the advisory size."""
+    nb = len(sizes)
+    if not cfg.adaptive:
+        return [[b] for b in range(nb)]
+    target = coalesce_target(sum(sizes), cfg, n_workers)
+    groups, cur, cur_sz = [], [], 0
+    for b, s in enumerate(sizes):
+        if cur and cur_sz + s > target:
+            groups.append(cur)
+            cur, cur_sz = [], 0
+        cur.append(b)
+        cur_sz += s
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def split_blocks(blocks: list, k: int) -> list[list]:
+    """Distribute blocks over k pieces, largest first, to the lightest piece."""
+    k = max(1, min(k, len(blocks)))
+    pieces: list[list] = [[] for _ in range(k)]
+    load = [0] * k
+    for blk in sorted(blocks, key=lambda b: -b.nbytes):
+        i = load.index(min(load))
+        pieces[i].append(blk)
+        load[i] += max(1, blk.nbytes)
+    return [p for p in pieces if p]
+
+
+def is_skewed(size: int, bucket_sizes: list[int], cfg: PyFlowConfig) -> bool:
+    """A bucket is skewed if it is much larger than the median non-empty bucket
+    (Spark AQE's rule) and big enough to matter in absolute terms."""
+    nz = [s for s in bucket_sizes if s > 0]
+    if len(nz) < 2:
+        return False
+    return size > cfg.skew_factor * statistics.median(nz) and size > cfg.skew_min_bytes
+
+
+# ----------------------------- executor --------------------------------
+class Executor:
+    def __init__(self, scheduler=None, config: PyFlowConfig | None = None):
+        self.config = config or PyFlowConfig()
+        self._own_scheduler = scheduler is None
+        self.scheduler = scheduler or LocalScheduler(
+            n_workers=self.config.n_workers,
+            use_processes=self.config.use_processes,
+            max_retries=self.config.max_retries,
+        )
+        base = self.config.shuffle_dir or tempfile.gettempdir()
+        os.makedirs(base, exist_ok=True)
+        self.shuffle_dir = os.path.join(base, f"pyflow-{uuid.uuid4().hex[:8]}")
+        os.makedirs(self.shuffle_dir)
+        self.stats: list[dict] = []
+        self._n_workers = int(getattr(self.scheduler, "n_workers", self.config.n_workers))
+        self._shared_fs = bool(getattr(self.scheduler, "shared_fs", False))
+        if self.config.memory_budget_bytes and not self._shared_fs:
+            warnings.warn("memory_budget_bytes needs a shared filesystem; ignored for "
+                          "this scheduler (spilling disabled)", stacklevel=2)
+        self._stage = 0
+        self._scan_cache: dict = {}
+        self._headers: dict = {}
+
+    # ---- environment passed to every task ----------------------------
+    def _task_budget(self):
+        cfg = self.config
+        if cfg.memory_budget_bytes and self._shared_fs:
+            return max(1, cfg.memory_budget_bytes // max(1, self._n_workers))
+        return None
+
+    def _chunk_size(self, requested=None) -> int:
+        """Rows per chunk. Under a budget, chunks shrink too: the CSV reader holds
+        chunk_size *raw* rows (every column, as Python strings) before pruning, which
+        would otherwise be a floor the budget cannot get below."""
+        cs = requested or self.config.chunk_size
+        budget = self._task_budget()
+        return max(256, min(cs, budget // 2048)) if budget else cs
+
+    def _env(self) -> dict:
+        cfg = self.config
+        budget = self._task_budget()
+        sched_proc = bool(getattr(self.scheduler, "use_processes", False))
+        return {
+            "dir": self.shuffle_dir,
+            "files": self._shared_fs,
+            "shuffle_files": self._shared_fs and sched_proc,
+            "inline_max": cfg.inline_result_bytes,
+            "task_budget": budget,
+            "chunk_size": self._chunk_size(),
+        }
+
+    # ---- public entry points -----------------------------------------
+    def eval(self, root: PlanNode) -> list[Partition]:
+        self._begin(root, root_needs_all=True)
+        return self._eval(root)
+
+    def count(self, root: PlanNode) -> int:
+        self._begin(root, root_needs_all=False)
+        if isinstance(root, (ScanCSV,) + _NARROW):
+            base, ops = self._split(root)
+            srcs, release = self._sources(base)
+            res = self._run("count", srcs, ops, ("count",))
+            self._release(release)
+            return int(sum(res))
+        parts = self._eval(root)
+        try:
+            return sum(p.nrows for p in parts)
+        finally:
+            self._release(parts)             # result partitions may live on disk
+
+    def _header(self, scan: ScanCSV) -> list[str]:
+        key = (scan.path, scan.delimiter)
+        if key not in self._headers:
+            self._headers[key] = pio.read_header(scan.path, scan.delimiter)[0]
+        return self._headers[key]
+
+    def _begin(self, root, root_needs_all):
+        self._usecols = (compute_usecols(root, root_needs_all, self._header)
+                         if self.config.column_pruning else {})
+        self._scan_cache = {}
+
+    # ---- plan evaluation ---------------------------------------------
+    def _eval(self, node) -> list[Partition]:
+        if isinstance(node, GroupByAggregate):
+            return self._groupby(node)
+        if isinstance(node, Join):
+            return self._join(node)
+        if isinstance(node, Repartition):
+            return self._repartition(node)
+        if isinstance(node, Limit):
+            return self._limit(node)
+        base, ops = self._split(node)
+        srcs, release = self._sources(base)
+        parts = self._run("pipeline", srcs, ops, ("collect",))
+        self._release(release)
+        return parts
+
+    def _split(self, node):
+        """Peel fusable narrow ops off the top: returns (base_node, [op specs])."""
+        ops = []
+        cur = node
+        while isinstance(cur, _NARROW):
+            if isinstance(cur, Filter):
+                ops.append(("filter", cur.predicate))
+            elif isinstance(cur, Project):
+                ops.append(("project", list(cur.columns)))
+            elif isinstance(cur, MapRows):
+                ops.append(("map", cur.fn))
+            else:
+                ops.append(("with_column", cur.column_name, cur.fn))
+            cur = cur.children[0]
+        ops.reverse()
+        return cur, ops
+
+    def _sources(self, base):
+        """Source specs for a pipeline, plus partitions to release afterwards."""
+        cfg = self.config
+        if isinstance(base, ScanCSV):
+            usecols = self._usecols.get(id(base), None)
+            usecols = sorted(usecols) if usecols is not None else None
+            key = (base.path, base.delimiter, cfg.scan_split_bytes, base.multiline)
+            if key not in self._scan_cache:
+                self._scan_cache[key] = pio.plan_scan(
+                    base.path, cfg.scan_split_bytes, self._n_workers,
+                    base.delimiter, base.multiline)
+            header, types, ranges = self._scan_cache[key]
+            if ranges is None:   # multi-line quoted fields: sequential driver scan
+                chunks = pio.iter_csv_chunks(base.path, self._chunk_size(base.chunk_size),
+                                             base.delimiter,
+                                             usecols, types)
+                parts = [Partition(i, [ch], None, ch.num_rows, ch.estimated_bytes())
+                         for i, ch in enumerate(chunks)]
+                return [("partition", p) for p in parts], []
+            return [("range", base.path, s, e, header, types, base.delimiter,
+                     self._chunk_size(base.chunk_size), usecols) for s, e in ranges], []
+        parts = self._eval(base)
+        return [("partition", p) for p in parts], parts
+
+    def _release(self, parts):
+        for p in parts:
+            p.remove_files()
+
+    # ---- running a batch of tasks ------------------------------------
+    def _run(self, kind, srcs, ops, sink, tag_extra="") -> list:
+        self._stage += 1
+        tag = f"s{self._stage}{kind[:1]}"
+        env = self._env()
+        tasks = [Task(f"{tag}-{i}", timed, (stage_task, src, ops, sink, env, f"{tag}{i}", i))
+                 for i, src in enumerate(srcs)]
+        out, times = self._submit(tasks, f"{kind} stage {self._stage}")
+        self._record(kind, self._stage, len(tasks), times)
+        return out
+
+    def _submit(self, tasks, what):
+        t0 = time.perf_counter()
+        res = self.scheduler.run(tasks)
+        out, times = [], []
+        for t in tasks:
+            r = res[t.id]
+            if not r.ok:
+                raise RuntimeError(f"{what}: task {t.id} failed after retries:\n{r.error}")
+            (_wall, cpu), value = r.value
+            times.append(cpu)
+            out.append(value)
+        self._last_wall = time.perf_counter() - t0
+        return out, times
+
+    def _record(self, kind, stage, n_tasks, times, **extra):
+        rec = {"stage": stage, "kind": kind, "tasks": n_tasks,
+               "task_cpu_max": max(times) if times else 0.0,   # critical path (CPU s)
+               "task_cpu_sum": sum(times),                      # total work (CPU s)
+               "wall": getattr(self, "_last_wall", 0.0)}
+        rec.update(extra)
+        self.stats.append(rec)
+        if self.config.verbose:
+            print(f"[pyflow] {rec}")
+
+    # ---- shuffle plumbing --------------------------------------------
+    def _nbuckets(self, requested: int | None) -> int:
+        """Shuffle bucket count. None => the engine's num_partitions."""
+        n = int(requested or self.config.num_partitions)
+        return max(n, self.config.initial_buckets) if self.config.adaptive else max(1, n)
+
+    @staticmethod
+    def _bucket_sizes(outs, nb):
+        sizes = [0] * nb
+        for blocks in outs:
+            for b, blk in enumerate(blocks):
+                if blk is not None:
+                    sizes[b] += blk.nbytes
+        return sizes
+
+    @staticmethod
+    def _gather(outs, group):
+        return [blocks[b] for blocks in outs for b in group if blocks[b] is not None]
+
+    @staticmethod
+    def _on_disk(outs) -> int:
+        return sum(blk.nbytes for blocks in outs for blk in blocks
+                   if blk is not None and blk.path)
+
+    @staticmethod
+    def _cleanup(outs):
+        for blocks in outs:
+            for blk in blocks:
+                if blk is not None:
+                    blk.remove()
+
+    # ---- group-by ----------------------------------------------------
+    def _groupby(self, node: GroupByAggregate) -> list[Partition]:
+        base, ops = self._split(node.children[0])
+        srcs, release = self._sources(base)
+        nb = 1 if not node.keys else self._nbuckets(node.num_partitions)
+        raw = self._run("map-agg", srcs, ops, ("agg", node.keys, node.specs, nb))
+        outs = [blocks for blocks, _cols in raw]
+        self._release(release)
+        sizes = self._bucket_sizes(outs, nb)
+        groups = plan_groups(sizes, self.config, self._n_workers)
+        env = self._env()
+        tag = f"s{self._stage}r"
+        tasks = [Task(f"{tag}-{i}", timed,
+                      (reduce_agg_task, self._gather(outs, g), node.keys, node.specs,
+                       env, f"{tag}{i}", i))
+                 for i, g in enumerate(groups)]
+        parts, times = self._submit(tasks, "reduce-agg")
+        self._record("reduce-agg", self._stage, len(tasks), times, buckets=nb,
+                     shuffle_bytes=sum(sizes), disk_shuffle_bytes=self._on_disk(outs),
+                     bucket_sizes=sizes)
+        self._cleanup(outs)
+        return parts
+
+    # ---- join --------------------------------------------------------
+    def _map_side(self, plan_child, keys, nb):
+        base, ops = self._split(plan_child)
+        srcs, release = self._sources(base)
+        raw = self._run("map-join", srcs, ops, ("bucket", keys, nb))
+        self._release(release)
+        outs = [blocks for blocks, _c in raw]
+        cols = next((c for _b, c in raw if c), [])
+        return outs, cols
+
+    def _join(self, node: Join) -> list[Partition]:
+        cfg = self.config
+        nb = self._nbuckets(node.num_partitions)
+        louts, lcols = self._map_side(node.children[0], node.on, nb)
+        routs, rcols = self._map_side(node.children[1], node.on, nb)
+        for side, cols in (("left", lcols), ("right", rcols)):
+            miss = [k for k in node.on if k not in cols]
+            if cols and miss:
+                raise KeyError(f"Join key(s) {miss} not found in {side} columns {cols}")
+        lsz, rsz = self._bucket_sizes(louts, nb), self._bucket_sizes(routs, nb)
+        groups = plan_groups([a + b for a, b in zip(lsz, rsz)], cfg, self._n_workers)
+        total = sum(lsz) + sum(rsz)
+        target = coalesce_target(total, cfg, self._n_workers)
+        env = self._env()
+        tag = f"s{self._stage}r"
+        jobs, n_split = [], 0
+        for g in groups:
+            lb, rb = self._gather(louts, g), self._gather(routs, g)
+            single = len(g) == 1          # coalesced groups are <= target by construction
+            gl, gr = sum(lsz[b] for b in g), sum(rsz[b] for b in g)
+            if (cfg.adaptive and single and len(lb) > 1 and is_skewed(gl, lsz, cfg)):
+                pieces = split_blocks(lb, max(2, math.ceil(gl / target)))   # split left,
+                jobs += [(p, rb) for p in pieces]                           # replicate right
+                n_split += len(pieces) > 1
+            elif (cfg.adaptive and single and node.how == "inner" and len(rb) > 1
+                  and is_skewed(gr, rsz, cfg)):
+                pieces = split_blocks(rb, max(2, math.ceil(gr / target)))   # split right,
+                jobs += [(lb, p) for p in pieces]                           # replicate left
+                n_split += len(pieces) > 1
+            else:
+                jobs.append((lb, rb))
+        tasks = [Task(f"{tag}-{i}", timed,
+                      (reduce_join_task, lb, rb, lcols, rcols, node.on, node.how, env,
+                       f"{tag}{i}", i))
+                 for i, (lb, rb) in enumerate(jobs)]
+        parts, times = self._submit(tasks, "reduce-join")
+        self._record("reduce-join", self._stage, len(tasks), times, buckets=nb,
+                     shuffle_bytes=sum(lsz) + sum(rsz), skew_splits=n_split,
+                     disk_shuffle_bytes=self._on_disk(louts) + self._on_disk(routs),
+                     bucket_sizes=[a + b for a, b in zip(lsz, rsz)])
+        self._cleanup(louts)
+        self._cleanup(routs)
+        return parts
+
+    # ---- repartition / limit -----------------------------------------
+    def _repartition(self, node: Repartition) -> list[Partition]:
+        base, ops = self._split(node.children[0])
+        srcs, release = self._sources(base)
+        n = max(1, int(node.num_partitions))
+        raw = self._run("map-repart", srcs, ops, ("bucket", None, n))
+        outs = [blocks for blocks, _c in raw]
+        self._release(release)
+        env = self._env()
+        tag = f"s{self._stage}r"
+        tasks = [Task(f"{tag}-{b}", timed,
+                      (reduce_concat_task, self._gather(outs, [b]), env, f"{tag}{b}", b))
+                 for b in range(n)]
+        parts, times = self._submit(tasks, "reduce-concat")
+        self._record("reduce-concat", self._stage, n, times, buckets=n)
+        self._cleanup(outs)
+        return parts
+
+    def _limit(self, node: Limit) -> list[Partition]:
+        """Global limit: per-partition limit pushed into the pipeline, run in waves so
+        a small limit over a big file stops after the first few partitions."""
+        n = node.n
+        base, ops = self._split(node.children[0])
+        ops = ops + [("limit", n)]
+        srcs, release = self._sources(base)
+        env = self._env()
+        got: list[Partition] = []
+        total, wave = 0, max(1, self._n_workers)
+        self._stage += 1
+        tag = f"s{self._stage}l"
+        done_tasks, all_times = 0, []
+        for w in range(0, len(srcs), wave):
+            if total >= n:
+                break
+            batch = srcs[w:w + wave]
+            tasks = [Task(f"{tag}-{w + i}", timed,
+                          (stage_task, s, ops, ("collect",), env, f"{tag}{w + i}", w + i))
+                     for i, s in enumerate(batch)]
+            parts, times = self._submit(tasks, "limit")
+            done_tasks += len(tasks)
+            all_times += times
+            for p in parts:
+                got.append(p)
+                total += p.nrows
+        self._record("limit", self._stage, done_tasks, all_times, partitions_total=len(srcs))
+        self._release(release)
+        # trim to exactly n rows in source order
+        out_chunks, left = [], n
+        for p in got:
+            for ch in p.iter_chunks():
+                if left <= 0:
+                    break
+                take = min(left, ch.num_rows)
+                if take:
+                    out_chunks.append(ch if take == ch.num_rows else ch.slice(0, take))
+                    left -= take
+        for p in got:
+            p.remove_files()
+        if not out_chunks:
+            return [Partition(0, [], None, 0, 0)]
+        return [Partition(0, out_chunks, None, sum(c.num_rows for c in out_chunks), 0)]
+
+    # ---- lifecycle ---------------------------------------------------
+    def explain(self, root: PlanNode) -> str:
+        uc = compute_usecols(root, True, self._header) if self.config.column_pruning else {}
+        lines = [root.tree(), "", "Optimizer:"]
+        scans = []
+
+        def walk(n):
+            if isinstance(n, ScanCSV):
+                scans.append(n)
+            for c in n.children:
+                walk(c)
+        walk(root)
+        for s in scans:
+            cols = uc.get(id(s))
+            lines.append(f"  column pruning on {os.path.basename(s.path)}: "
+                         f"{'all columns' if cols is None else sorted(cols)}")
+        lines.append(f"  adaptive shuffle: {'on' if self.config.adaptive else 'off'}")
+        return "\n".join(lines)
+
+    def close(self):
+        if self._own_scheduler and hasattr(self.scheduler, "shutdown"):
+            self.scheduler.shutdown()
+        shutil.rmtree(self.shuffle_dir, ignore_errors=True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

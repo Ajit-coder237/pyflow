@@ -1,0 +1,115 @@
+[
+ {
+  "engine": "pyflow",
+  "case": "skew_join",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "scan_split_bytes": 1000000,
+   "adaptive": false,
+   "num_partitions": 16
+  },
+  "seconds": 1.3209,
+  "peak_rss_mb": 117.2,
+  "startup_s": 0.083,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0,
+    "task_cpu_sum": 0.0,
+    "wall": 0.0827
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 17,
+    "task_cpu_max": 0.0784,
+    "task_cpu_sum": 0.8362,
+    "wall": 0.9681
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.0024,
+    "task_cpu_sum": 0.0024,
+    "wall": 0.0035
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 16,
+    "task_cpu_max": 0.2292,
+    "task_cpu_sum": 0.2869,
+    "wall": 0.3402,
+    "buckets": 16,
+    "shuffle_bytes": 52395829,
+    "skew_splits": 0,
+    "disk_shuffle_bytes": 52395829
+   }
+  ],
+  "all_seconds": [
+   1.1238,
+   1.3209,
+   1.7233
+  ]
+ },
+ {
+  "engine": "pyflow",
+  "case": "skew_join",
+  "cfg": {
+   "use_processes": true,
+   "n_workers": 2,
+   "scan_split_bytes": 1000000,
+   "adaptive": true
+  },
+  "seconds": 1.3871,
+  "peak_rss_mb": 117.3,
+  "startup_s": 0.087,
+  "stages": [
+   {
+    "stage": 1,
+    "kind": "count",
+    "tasks": 1,
+    "task_cpu_max": 0.0001,
+    "task_cpu_sum": 0.0001,
+    "wall": 0.0869
+   },
+   {
+    "stage": 2,
+    "kind": "map-join",
+    "tasks": 17,
+    "task_cpu_max": 0.0566,
+    "task_cpu_sum": 0.8834,
+    "wall": 1.018
+   },
+   {
+    "stage": 3,
+    "kind": "map-join",
+    "tasks": 1,
+    "task_cpu_max": 0.0112,
+    "task_cpu_sum": 0.0112,
+    "wall": 0.0129
+   },
+   {
+    "stage": 3,
+    "kind": "reduce-join",
+    "tasks": 4,
+    "task_cpu_max": 0.113,
+    "task_cpu_sum": 0.2839,
+    "wall": 0.3449,
+    "buckets": 64,
+    "shuffle_bytes": 52395039,
+    "skew_splits": 1,
+    "disk_shuffle_bytes": 52395039
+   }
+  ],
+  "all_seconds": [
+   1.3655,
+   1.3871,
+   1.4485
+  ]
+ }
+]
