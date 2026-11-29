@@ -1,70 +1,89 @@
 # Contributing to PyFlow
 
-Thanks for your interest! PyFlow is a small, readable engine, and we want to keep it that
-way. Bug reports, tests, docs, benchmarks and features are all welcome.
-
-## Ways to help
-
-- **Run the benchmarks on a multi-core machine** and share the output (the most valuable
-  contribution right now; see [docs/RESULTS.md](docs/RESULTS.md) for the caveat).
-- Pick an item from the roadmap in the [README](README.md#roadmap) or an issue labelled
-  `good first issue` / `help wanted`.
-- Add tests for edge cases, or fix a bug you hit.
-- Improve documentation.
-
-For anything larger than a small fix, **open an issue first** so we can agree on the approach
-before you spend time on it.
+Thank you for helping improve PyFlow. Bug reports, tests, documentation, benchmarks, and code
+contributions are welcome. For substantial changes, open an issue first to discuss the approach.
 
 ## Development setup
 
-```bash
-git clone https://github.com/Ajit-coder237/pyflow.git
-cd pyflow
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-pytest          # all tests must pass (~10 s)
-ruff check .    # lint must be clean
+PyFlow requires Python 3.10 or newer. From your fork or clone, create and activate a virtual
+environment, then install the development tools.
+
+### Windows (PowerShell)
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
 ```
 
-Benchmarks additionally need `pip install -e ".[bench]"`.
+### macOS / Linux
 
-## Workflow
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+```
 
-1. Fork the repo and create a branch from `main` (`fix/short-description`, `feat/short-description`).
-2. Make your change in small, focused commits.
-3. Add or update tests. Every bug fix needs a regression test; every feature needs tests for
-   its behaviour and its edge cases (NULLs, empty inputs, skew, worker failure where relevant).
-4. Run `pytest` and `ruff check .` locally.
-5. Update docs (`README.md`, `docs/`) and `CHANGELOG.md` (under "Unreleased") if behaviour changes.
-6. Open a pull request using the template. CI must be green before review.
+Run the test suite and lint checks from the repository root:
 
-## Code guidelines
+```bash
+python -m pytest
+ruff check .
+```
 
-- **Zero runtime dependencies.** The engine uses only the standard library. Optional tools
-  (pandas, DuckDB, psutil) may be used in `benchmarks/` and tests only.
-- Tasks sent to workers must be **picklable and module-level** (see `pyflow/tasks.py`).
-  Do not capture lambdas or compiled code objects in plans.
-- Never use Python's built-in `hash()` for shuffle partitioning. It is randomised per process;
-  use `pyflow/hashing.py`.
-- Keep NULL semantics SQL-like: NULL join keys never match; aggregates ignore NULLs.
-- Prefer clarity over cleverness; this project doubles as a learning resource.
-- Line length 100, type hints encouraged on public APIs.
+## Benchmarks
 
-## Performance claims
+Install the optional benchmark dependencies and generate a local dataset:
 
-Any claim about speed or memory must come with a reproducible benchmark (script plus the
-hardware, Python version and data size), and must report where PyFlow is slower as well as
-faster. We would rather publish an honest negative result than an unverifiable win.
+```bash
+python -m pip install -e ".[bench]"
+python benchmarks/gen_data.py --rows 1000000 --out-dir data
+python benchmarks/bench_suite.py --data data --reps 3 --experiments all
+python benchmarks/bench_fault.py
+```
 
-## Reporting bugs
+The benchmark suite writes JSON results under `benchmarks/results/` by default. Include the
+hardware, operating system, Python version, data size, and exact command when sharing results.
+See [docs/RESULTS.md](docs/RESULTS.md) for existing measurements and caveats.
 
-Use the bug report template. A minimal reproducing script, your Python version and OS, and
-the full traceback make a fix much faster.
+## Architecture map
+
+- `pyflow/dataframe.py`: public lazy DataFrame API; builds logical plans.
+- `pyflow/plan.py`: logical plan node definitions.
+- `pyflow/optimizer.py`: logical rewrites such as predicate pushdown and Top-N fusion.
+- `pyflow/executor.py`: plans and schedules stages, adaptive shuffles, and joins.
+- `pyflow/tasks.py`: picklable worker-side scan, map, shuffle, and reduce operations.
+- `pyflow/config.py`, `pyflow/scheduler.py`, and `pyflow/distributed.py`: execution settings and
+  local/remote scheduling.
+
+## Fork, branch, and pull request
+
+1. Fork `Ajit-coder237/pyflow` on GitHub and clone your fork.
+2. Create a focused branch from `main`, for example:
+   `git switch -c fix/short-description` or `git switch -c feat/short-description`.
+3. Make the change, add or update tests, and update relevant documentation.
+4. Run `python -m pytest` and `ruff check .` locally.
+5. Commit and push your branch to your fork, then open a pull request against `main`.
+6. Fill in the pull-request template and respond to review feedback.
+
+## Contribution guidelines
+
+- Keep runtime dependencies in `pyflow/` limited to the Python standard library. Optional
+  dependencies belong in development or benchmark extras.
+- Worker tasks and predicates must be picklable and module-level, including for Windows
+  process-spawn mode.
+- Use `pyflow/hashing.py`, not Python's randomized built-in `hash()`, for shuffle partitioning.
+- Preserve SQL-like NULL behavior: NULL join keys do not match and aggregates ignore NULLs.
+- Add regression tests for bug fixes and edge cases for new operators.
+- Keep performance claims reproducible and report the hardware, Python version, dataset size,
+  exact command, and relevant limitations.
 
 ## Code of Conduct
 
-By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Participation is subject to the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
-By contributing you agree that your contributions are licensed under the [MIT License](LICENSE).
+By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).

@@ -3,12 +3,8 @@ import csv
 import math
 import os
 import random
-import tempfile
 
-import pytest
-
-from pyflow import DataFrame, Executor, PyFlowConfig
-from pyflow.aggregations import SUPPORTED
+from pyflow import Executor, PyFlowConfig
 
 
 def write_csv(path, header, rows, newline="\n", trailing_newline=True):

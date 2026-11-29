@@ -482,10 +482,8 @@ def _join_inmem(left_chunks, right_chunks, lcols, rcols, on, how, chunk_size,
     if swap:
         # Build on original-left (passed as right_chunks), stream original-right (left_chunks)
         build = Chunk.concat(list(right_chunks), lcols)
-        build_cols, probe_cols = lcols, rcols
     else:
         build = Chunk.concat(list(right_chunks), rcols)
-        build_cols, probe_cols = rcols, lcols
 
     index: dict = {}
     bk = [build.columns[k] for k in on]

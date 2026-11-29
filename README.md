@@ -4,9 +4,9 @@
 
 **PyFlow 0.3: an adaptive, memory-aware data-processing engine in pure Python — zero runtime dependencies.**
 
-[![CI](https://github.com/Ajit-coder237/pyflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Ajit-coder237/pyflow/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+[![CI](https://github.com/Ajit-coder237/pyflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Ajit-coder237/pyflow/actions/workflows/ci.yml)
 ![Status](https://img.shields.io/badge/status-beta-blue)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
@@ -20,6 +20,42 @@ spilling and failures, and to make those mechanisms easy to study, test and exte
 > (about 1–4x slower than pandas, 5–25x slower than DuckDB in our measurements). Its value is
 > the mechanisms and their measured trade-offs, plus a codebase you can actually read.
 > See [docs/RESULTS.md](docs/RESULTS.md) for every number and caveat.
+
+## Quick start
+
+Requires Python 3.10 or newer. From the repository root, create a virtual environment,
+activate it (`.\.venv\Scripts\Activate.ps1` on Windows or `source .venv/bin/activate` on
+macOS/Linux), then install the development dependencies:
+
+```bash
+python -m venv .venv
+python -m pip install -e ".[dev]"
+pytest
+```
+
+Example (replace the input paths with your CSV files):
+
+```python
+from pyflow import DataFrame
+employees = DataFrame.read_csv("data/employees.csv")
+departments = DataFrame.read_csv("data/departments.csv")
+top = (employees.join(departments, on="department")
+       .filter(employees["age"] > 25)
+       .groupby("department")
+       .agg(avg_pay=("salary", "mean"))
+       .sort("avg_pay", ascending=False)
+       .limit(5))
+top.show()
+```
+
+New here? Read the [contributor guide](CONTRIBUTING.md). Good first contributions include
+cross-platform testing, focused bug fixes, and reproducible benchmark reports.
+
+## Roadmap
+
+- Add multi-machine benchmarks and compare with Spark or Dask.
+- Improve macOS coverage for process and TCP schedulers.
+- Explore window operators, Parquet input, and shared-storage shuffle.
 
 ## Table of contents
 
@@ -53,19 +89,6 @@ spilling and failures, and to make those mechanisms easy to study, test and exte
 - **SQL NULL semantics** in joins and aggregates.
 - **Well tested**: 162 tests, including randomized comparison against reference
   implementations and fault injection ([docs/VALIDATION.md](docs/VALIDATION.md)).
-
-## Quick start
-
-Requires Python 3.10 or newer. No runtime dependencies.
-
-```bash
-git clone https://github.com/Ajit-coder237/pyflow.git
-cd pyflow
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"            # add ".[bench]" for pandas / duckdb / psutil
-pytest                             # 162 tests
-python run_demo.py                 # end-to-end demo on generated data
-```
 
 ## Usage
 
@@ -192,18 +215,6 @@ Pure-Python row processing is far slower than DuckDB/pandas on one machine; CSV 
 functions; output order is unspecified except after `sort()`; the memory budget is a soft target
 (the interpreter baseline sets a floor); remote mode is trust-based and was tested on loopback
 only. Full list in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-## Roadmap
-
-Good places to help (see also the issue tracker):
-
-- [ ] Multi-machine benchmark runs, and a Spark / Dask baseline
-- [ ] Row-level skew splitting (salting) for hot keys inside one map block
-- [ ] Columnar typed arrays (`array` / NumPy) to cut per-value overhead
-- [ ] Window operators
-- [ ] Parquet input
-- [ ] Shared-storage shuffle service so remote mode can spill
-- [ ] Windows and macOS test coverage for the process and TCP schedulers
 
 ## Contributing
 

@@ -6,7 +6,6 @@ shared between engines); the median of --reps runs is reported.
 import argparse
 import json
 import os
-import statistics
 import subprocess
 import sys
 

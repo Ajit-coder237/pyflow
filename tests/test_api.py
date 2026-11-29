@@ -3,7 +3,7 @@ import os
 import pytest
 
 import pyflow
-from pyflow import DataFrame, PyFlowConfig, set_config
+from pyflow import DataFrame, set_config
 from pyflow.executor import compute_usecols
 from helpers import assert_same_rows, make_engine, make_people, people_csv, ref_groupby, write_csv
 
