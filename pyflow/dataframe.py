@@ -14,7 +14,8 @@ from .plan import (
 )
 from .predicate import Column, _coerce
 from .preflight import (
-    PreflightReport, analyze_plan_static, extract_udf_sources, run_sample_preflight,
+    PreflightReport, _auto_config_with_report, analyze_plan_static, extract_udf_sources,
+    run_sample_preflight,
 )
 from . import config as _config_module
 
@@ -62,6 +63,12 @@ class DataFrame:
     def __init__(self, plan, cfg=None):
         self._plan = plan
         self._config = cfg
+        self._last_preflight_report: PreflightReport | None = None
+
+    @property
+    def last_preflight_report(self) -> PreflightReport | None:
+        """Report produced by the most recent auto_config() call, if any."""
+        return self._last_preflight_report
 
     # ---- constructors ------------------------------------------------
     @classmethod
@@ -162,6 +169,19 @@ class DataFrame:
                 udf_sources=extract_udf_sources(self._plan),
             )
         return report
+
+    def auto_config(self, available_ram_gb: float = 4.0, n_workers: int | None = None,
+                    sample_fraction: float = 0.02) -> PyFlowConfig:
+        """Recommend worker, memory, broadcast, and chunk settings from a sample."""
+        recommended, report = _auto_config_with_report(
+            self._plan,
+            available_ram_gb=available_ram_gb,
+            n_workers=n_workers,
+            sample_fraction=sample_fraction,
+            config=self._get_config(),
+        )
+        self._last_preflight_report = report
+        return recommended
 
     # ---- actions -----------------------------------------------------
     def _get_config(self):

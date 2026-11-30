@@ -18,6 +18,10 @@ def _clean_udf(columns):
     return columns["value"]
 
 
+def _identity_map(rows):
+    return rows
+
+
 def _heavy_import_udf(columns):
     import pandas
 
@@ -247,6 +251,54 @@ def test_sample_preflight_reports_join_fanout(tmp_path):
     assert report.sample_rows_out == 100
     assert report.sample_fanout_ratio == 5.0
     assert report.sizing_verdict == "OPTIMAL"
+
+
+def test_auto_config_recommends_a_valid_configuration(tmp_path, monkeypatch):
+    source_path = write_csv(
+        str(tmp_path / "auto-config.csv"), ["key", "value"],
+        [[index % 5, index] for index in range(200)],
+    )
+    df = DataFrame.read_csv(source_path)
+
+    config = df.auto_config(available_ram_gb=1.0, n_workers=2, sample_fraction=0.1)
+
+    assert isinstance(config, PyFlowConfig)
+    assert config.n_workers == 2
+    assert config.memory_budget_bytes is not None
+    assert config.memory_budget_bytes <= int(0.75 * (1 << 30))
+    assert config.broadcast_threshold_bytes >= 0
+    assert config.chunk_size >= 1
+    assert df.last_preflight_report is not None
+    assert df.last_preflight_report.recommended_config is config
+    assert "Recommended config:" in df.last_preflight_report.summary()
+    assert df.preflight(sample_fraction=0.1, config=config).sizing_verdict == "OPTIMAL"
+
+    monkeypatch.setattr("pyflow.preflight.os.cpu_count", lambda: 3)
+    default_workers_config = df.auto_config(
+        available_ram_gb=1.0, sample_fraction=0.1
+    )
+    assert default_workers_config.n_workers == 3
+
+
+def test_low_cardinality_groupby_scales_below_narrow_map(tmp_path):
+    source_path = write_csv(
+        str(tmp_path / "cardinality.csv"), ["key", "value"],
+        [[index % 4, index] for index in range(1_000)],
+    )
+    source = DataFrame.read_csv(source_path)
+    config = PyFlowConfig(
+        n_workers=1, use_processes=False, memory_budget_bytes=64 << 20,
+        scan_split_bytes=1 << 20,
+    )
+
+    map_report = source.map(_identity_map).preflight(sample_fraction=0.1, config=config)
+    groupby_report = source.groupby("key").agg(
+        total=("value", "sum")
+    ).preflight(sample_fraction=0.1, config=config)
+
+    assert map_report.estimated_peak_bytes is not None
+    assert groupby_report.estimated_peak_bytes is not None
+    assert groupby_report.estimated_peak_bytes < map_report.estimated_peak_bytes
 
 
 def test_sample_preflight_disables_telemetry(tmp_path):

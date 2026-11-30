@@ -51,6 +51,7 @@ class PreflightReport:
     task_budget_bytes: int | None = None
     num_workers: int | None = None
     ai_insights: str | None = None
+    recommended_config: PyFlowConfig | None = None
 
     def __post_init__(self):
         verdicts = {"STATIC_ONLY", "TOO_SMALL", "OPTIMAL", "OVER_PROVISIONED"}
@@ -117,6 +118,19 @@ class PreflightReport:
             lines.extend(f"  - {issue}" for issue in self.udf_issues)
         else:
             lines.append("  (none)")
+        if self.recommended_config is not None:
+            config = self.recommended_config
+            memory_budget = (
+                f"{config.memory_budget_bytes:,}"
+                if config.memory_budget_bytes is not None else "unset"
+            )
+            lines.extend((
+                "Recommended config:",
+                f"  n_workers: {config.n_workers}",
+                f"  memory_budget_bytes: {memory_budget}",
+                f"  broadcast_threshold_bytes: {config.broadcast_threshold_bytes:,}",
+                f"  chunk_size: {config.chunk_size:,}",
+            ))
         if self.ai_insights is not None:
             lines.append("AI Insights:")
             lines.extend(f"  {line}" for line in self.ai_insights.splitlines())
@@ -525,6 +539,81 @@ def _output_footprint(parts) -> tuple[int, int]:
     return deep_bytes, pickle_bytes
 
 
+def _sample_plan_stats(executor: Executor, plan: PlanNode,
+                       distinct_keys: list[str] | None = None) -> tuple[int, int, int, int]:
+    """Measure rows, output footprint, and optional key cardinality on a sampled subplan."""
+    parts = []
+    try:
+        parts = executor.eval(plan)
+        row_count = sum(part.nrows for part in parts)
+        deep_bytes, pickle_bytes = _output_footprint(parts)
+        distinct_count = 0
+        if distinct_keys:
+            values = set()
+            for part in parts:
+                for chunk in part.iter_chunks():
+                    columns = chunk.columns
+                    if all(key in columns for key in distinct_keys):
+                        values.update(zip(*(columns[key] for key in distinct_keys)))
+            distinct_count = len(values)
+        elif row_count:
+            distinct_count = 1
+        return row_count, deep_bytes, pickle_bytes, distinct_count
+    finally:
+        for part in parts:
+            part.remove_files()
+
+
+def _operator_memory_estimate(executor: Executor, plan: PlanNode, sample_peak: int,
+                              fraction: float, output_pickle_bytes: int) -> int:
+    """Extrapolate narrow, aggregation, and join memory with operator-aware profiles."""
+    linear_peak = math.ceil(sample_peak / fraction)
+    estimated_peak = linear_peak
+    groupby_factors = []
+
+    for node in _iter_nodes(plan):
+        if isinstance(node, GroupByAggregate):
+            child_rows, _deep, _serialized, distinct_count = _sample_plan_stats(
+                executor, node.children[0], node.keys
+            )
+            if child_rows:
+                distinct_ratio = min(1.0, distinct_count / child_rows)
+                cardinality_weight = min(1.0, distinct_ratio * 1.5)
+                groupby_factors.append(1.0 + (1.0 / fraction - 1.0) * cardinality_weight)
+
+    if groupby_factors:
+        estimated_peak = math.ceil(sample_peak * min(groupby_factors))
+
+    for node in _iter_nodes(plan):
+        if not isinstance(node, Join):
+            continue
+        side_stats = [
+            _sample_plan_stats(executor, child)
+            for child in node.children
+        ]
+        left_rows, _left_deep, left_bytes, _left_distinct = side_stats[0]
+        right_rows, _right_deep, right_bytes, _right_distinct = side_stats[1]
+        build_sample_bytes = min(left_bytes, right_bytes)
+        build_hash_bytes = math.ceil(build_sample_bytes * 2.5 / fraction)
+
+        join_rows, _join_deep, join_bytes, _join_distinct = _sample_plan_stats(
+            executor, node
+        )
+        join_fanout = join_rows / max(1, left_rows + right_rows)
+        projected_join_input_rows = (left_rows + right_rows) / fraction
+        projected_join_output_bytes = math.ceil(
+            (join_bytes / max(1, join_rows))
+            * projected_join_input_rows
+            * join_fanout
+        )
+        estimated_peak = max(
+            estimated_peak,
+            build_hash_bytes + projected_join_output_bytes,
+        )
+
+    return max(1, estimated_peak)
+
+
 def run_sample_preflight(plan: PlanNode, config: PyFlowConfig,
                          sample_fraction: float = 0.01) -> PreflightReport:
     """Run a bounded, deterministic CSV sample through a local executor."""
@@ -591,25 +680,37 @@ def run_sample_preflight(plan: PlanNode, config: PyFlowConfig,
         traced_peak = 0
         try:
             with Executor(config=sample_config) as executor:
+                # Profile wide operators separately so their cardinality and build-side
+                # footprint can inform extrapolation without changing the user plan.
                 parts = executor.eval(sample_plan)
                 rows_out = sum(part.nrows for part in parts)
                 output_deep_bytes, output_pickle_bytes = _output_footprint(parts)
                 if tracing_started:
                     _current, traced_peak = tracemalloc.get_traced_memory()
+                sample_peak_bytes = max(
+                    1, traced_peak, input_deep_bytes, input_pickle_bytes,
+                    output_deep_bytes, output_pickle_bytes,
+                )
+                for part in parts:
+                    part.remove_files()
+                parts = []
+                operator_peak = _operator_memory_estimate(
+                    executor,
+                    sample_plan,
+                    sample_peak_bytes,
+                    min(1.0, sample_rows_in / total_rows) if total_rows else 1.0,
+                    output_pickle_bytes,
+                )
         finally:
             for part in parts:
                 part.remove_files()
             if tracing_started:
                 tracemalloc.stop()
 
-        sample_peak_bytes = max(
-            1, traced_peak, input_deep_bytes, input_pickle_bytes,
-            output_deep_bytes, output_pickle_bytes,
-        )
         effective_fraction = (
             min(1.0, sample_rows_in / total_rows) if total_rows else 1.0
         )
-        projected_peak = math.ceil(sample_peak_bytes / effective_fraction)
+        projected_peak = operator_peak
         workers = max(1, config.n_workers)
         projected_per_worker = projected_peak / workers
         task_budget = (
@@ -667,3 +768,123 @@ def run_sample_preflight(plan: PlanNode, config: PyFlowConfig,
             max(0.0, min(1.0, report.completion_confidence + confidence_delta)), 2
         )
     return report
+
+
+def _validate_auto_config_inputs(available_ram_gb: float, n_workers: int | None,
+                                 sample_fraction: float) -> None:
+    if (isinstance(available_ram_gb, bool)
+            or not isinstance(available_ram_gb, (int, float))
+            or not math.isfinite(available_ram_gb)
+            or available_ram_gb <= 0):
+        raise ValueError("available_ram_gb must be a finite positive number")
+    if n_workers is not None and (
+        isinstance(n_workers, bool) or not isinstance(n_workers, int) or n_workers < 1
+    ):
+        raise ValueError("n_workers must be a positive integer or None")
+    if (isinstance(sample_fraction, bool)
+            or not isinstance(sample_fraction, (int, float))
+            or not math.isfinite(sample_fraction)
+            or not 0.0 < sample_fraction <= 1.0):
+        raise ValueError("sample_fraction must be greater than 0.0 and at most 1.0")
+
+
+def _smallest_join_side_bytes(plan: PlanNode) -> int | None:
+    smallest = None
+    for node in _iter_nodes(plan):
+        if not isinstance(node, Join):
+            continue
+        for child in node.children:
+            source_bytes = sum(
+                os.path.getsize(scan.path)
+                for scan in _iter_nodes(child)
+                if isinstance(scan, ScanCSV) and os.path.exists(scan.path)
+            )
+            if source_bytes:
+                smallest = source_bytes if smallest is None else min(smallest, source_bytes)
+    return smallest
+
+
+def _auto_config_with_report(plan: PlanNode, available_ram_gb: float = 4.0,
+                             n_workers: int | None = None, sample_fraction: float = 0.02,
+                             config: PyFlowConfig | None = None
+                             ) -> tuple[PyFlowConfig, PreflightReport]:
+    _validate_auto_config_inputs(available_ram_gb, n_workers, sample_fraction)
+    base_config = config or PyFlowConfig()
+    probe_config = base_config.copy(
+        n_workers=1, use_processes=False, memory_budget_bytes=None, telemetry_path=None,
+    )
+    report = run_sample_preflight(plan, probe_config, sample_fraction)
+    projected_peak = max(1, report.estimated_peak_bytes or report.total_source_bytes or 1)
+
+    workers = n_workers if n_workers is not None else max(1, os.cpu_count() or 1)
+    available_bytes = int(available_ram_gb * (1 << 30))
+    budget_cap = max(1, int(available_bytes * 0.75))
+    safe_budget = math.ceil(projected_peak * 1.5)
+    total_budget = min(safe_budget, budget_cap)
+    workers = min(workers, total_budget)
+
+    rows = report.total_source_rows or 1
+    chunk_size = max(1, min(base_config.chunk_size, math.ceil(rows / (workers * 4))))
+    small_side_bytes = _smallest_join_side_bytes(plan)
+    broadcast_threshold = base_config.broadcast_threshold_bytes
+    if small_side_bytes is not None:
+        broadcast_threshold = min(8 << 20, max(1 << 20, small_side_bytes * 2))
+
+    recommended = base_config.copy(
+        n_workers=workers,
+        memory_budget_bytes=total_budget,
+        broadcast_threshold_bytes=broadcast_threshold,
+        chunk_size=chunk_size,
+    )
+    report.recommended_config = recommended
+    report.warnings = [
+        warning for warning in report.warnings
+        if "memory_budget_bytes is unset so sizing cannot be classified." not in warning
+    ]
+    report.num_workers = workers
+    report.task_budget_bytes = total_budget // workers
+    projected_per_worker = projected_peak / workers
+    if projected_per_worker > 0.85 * report.task_budget_bytes:
+        report.sizing_verdict = "TOO_SMALL"
+        report.warnings.append(
+            "The available RAM cap prevents the recommended memory budget from providing "
+            "enough headroom; increase available_ram_gb or reduce the workload."
+        )
+        sizing_delta = -0.15
+    elif projected_per_worker < 0.10 * report.task_budget_bytes and workers > 2:
+        report.sizing_verdict = "OVER_PROVISIONED"
+        report.warnings.append(
+            "The recommended per-worker budget is much larger than the projected workload; "
+            "consider reducing n_workers."
+        )
+        sizing_delta = -0.05
+    else:
+        report.sizing_verdict = "OPTIMAL"
+        report.warnings.append(
+            "The recommended memory budget provides approximately 1.5x headroom over "
+            "projected peak memory."
+        )
+        sizing_delta = 0.05
+    report.completion_confidence = round(
+        max(0.0, min(
+            1.0,
+            _completion_confidence(report.stages, report.warnings, report.udf_issues)
+            + sizing_delta,
+        )),
+        2,
+    )
+    return recommended, report
+
+
+def auto_config(plan: PlanNode, available_ram_gb: float = 4.0,
+                n_workers: int | None = None, sample_fraction: float = 0.02,
+                config: PyFlowConfig | None = None) -> PyFlowConfig:
+    """Recommend a configuration from a bounded sample of the optimized plan."""
+    recommended, _report = _auto_config_with_report(
+        plan,
+        available_ram_gb=available_ram_gb,
+        n_workers=n_workers,
+        sample_fraction=sample_fraction,
+        config=config,
+    )
+    return recommended
