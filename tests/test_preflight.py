@@ -356,7 +356,13 @@ def test_build_audit_prompt_includes_report_and_udf_evidence():
 
 def test_run_ai_audit_uses_bounded_mocked_local_pipeline():
     report = PreflightReport(stages=[])
-    generator = Mock(return_value=[{"generated_text": "Use a selective join key."}])
+    generator = Mock(return_value=[{
+        "generated_text": [{
+            "role": "assistant",
+            "content": "Use a selective join key.",
+        }]
+    }])
+    generator.tokenizer = types.SimpleNamespace(chat_template="qwen-chat-template")
     transformers = types.ModuleType("transformers")
     transformers.pipeline = Mock(return_value=generator)
     torch = types.ModuleType("torch")
@@ -368,8 +374,37 @@ def test_run_ai_audit_uses_bounded_mocked_local_pipeline():
     transformers.pipeline.assert_called_once_with(
         "text-generation", model="test/local-model"
     )
-    assert generator.call_args.kwargs["max_new_tokens"] == 256
+    messages = generator.call_args.args[0]
+    assert [message["role"] for message in messages] == ["system", "user"]
+    assert messages[0]["content"] == (
+        "You are PyFlow's distributed query engine advisor. Give 3 concise bullet points: "
+        "(1) Bottleneck & Memory Risk, (2) Cluster/Config Fix, and (3) Pipeline/UDF Fix. "
+        "Do not invent pandas code."
+    )
+    assert generator.call_args.kwargs["max_new_tokens"] == 220
     assert generator.call_args.kwargs["do_sample"] is False
+    assert generator.call_args.kwargs["return_full_text"] is False
+
+
+def test_run_ai_audit_falls_back_to_text_and_strips_echoed_prompt():
+    class PlainTextGenerator:
+        def __call__(self, prompt, **kwargs):
+            self.prompt = prompt
+            self.kwargs = kwargs
+            return [{"generated_text": prompt + "\n\n- Adjust the memory budget."}]
+
+    generator = PlainTextGenerator()
+    transformers = types.ModuleType("transformers")
+    transformers.pipeline = Mock(return_value=generator)
+    torch = types.ModuleType("torch")
+
+    with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
+        insights = run_ai_audit(PreflightReport())
+
+    assert insights == "- Adjust the memory budget."
+    assert generator.prompt.startswith("You are PyFlow's distributed query engine advisor.")
+    assert generator.kwargs["max_new_tokens"] == 220
+    assert generator.kwargs["return_full_text"] is False
 
 
 def test_preflight_ai_audit_populates_report_and_summary(tmp_path):
