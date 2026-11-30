@@ -76,7 +76,8 @@ cross-platform testing, focused bug fixes, and reproducible benchmark reports.
 
 ## Features
 
-- **Lazy DataFrame API**: `filter`, `select`, `map`, `with_column`, `join` (inner/left/right/outer), `groupby().agg()`, `sort()`, `distinct()`, `limit`, `repartition`, `explain()`, `to_pandas()`.
+- **Lazy DataFrame API**: `filter`, `select`, `map`, `with_column`, `join` (inner/left/right/outer), `groupby().agg()`, `sort()`, `distinct()`, `limit`, `repartition`, `explain()`, `preflight()`, `to_pandas()`.
+- **Preflight advisor**: inspects the optimized DAG and UDF source statically, with optional bounded sampling for memory sizing.
 - **Fused streaming pipelines**: narrow operations run chunk by chunk on workers.
 - **Parallel CSV scan**: byte-range splits with file-wide type inference.
 - **Column pruning**: only the columns a query needs are parsed, including through joins.
@@ -108,6 +109,20 @@ dept = DataFrame.read_csv("data/dept.csv")
    .show())
 
 df.join(dept, on="department").filter(df["age"] > 25).explain()
+```
+
+## Preflight advisor
+
+`preflight()` reports execution barriers, static schema issues, and risky callable code without
+executing tasks. Pass a positive `sample_fraction` to execute a deterministic micro-sample in a
+temporary directory and estimate peak memory. Configure optional JSONL execution telemetry with
+`PyFlowConfig(telemetry_path="runs.jsonl")`; sampled preflight runs never write telemetry.
+For a local Hugging Face review of the findings and UDF source, install `pip install "pyflow[ai]"`.
+The first audit may download the configured model if it is not already cached.
+
+```python
+report = df.preflight(sample_fraction=0.01, ai_audit=True)
+print(report.summary())
 ```
 
 ## How it works

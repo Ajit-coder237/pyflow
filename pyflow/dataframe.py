@@ -1,16 +1,21 @@
 """User-facing lazy DataFrame API."""
 from __future__ import annotations
 import atexit
+import math
 import pickle
 import threading
 
 from .aggregations import normalize_specs
+from .config import PyFlowConfig
 from .executor import Executor
 from .plan import (
     ScanCSV, Filter, Project, MapRows, WithColumn, Limit, GroupByAggregate, Join,
     Repartition, Sort, Distinct,
 )
 from .predicate import Column, _coerce
+from .preflight import (
+    PreflightReport, analyze_plan_static, extract_udf_sources, run_sample_preflight,
+)
 from . import config as _config_module
 
 # ----------------------------- default engine --------------------------
@@ -132,6 +137,31 @@ class DataFrame:
         return DataFrame(Distinct(self._plan, flat or None, num_partitions), self._config)
 
     drop_duplicates = distinct
+
+    def preflight(self, sample_fraction: float = 0.0, ai_audit: bool = False,
+                  config: PyFlowConfig | None = None) -> PreflightReport:
+        """Inspect the plan statically, optionally running a bounded CSV sample."""
+        if isinstance(sample_fraction, bool) or not isinstance(sample_fraction, (int, float)):
+            raise TypeError("sample_fraction must be a number between 0.0 and 1.0")
+        if (sample_fraction < 0.0 or sample_fraction > 1.0
+                or not math.isfinite(sample_fraction)):
+            raise ValueError("sample_fraction must be between 0.0 and 1.0")
+
+        cfg = config or self._get_config()
+        report = (
+            run_sample_preflight(self._plan, cfg, sample_fraction)
+            if sample_fraction > 0.0
+            else analyze_plan_static(self._plan, cfg)
+        )
+        if ai_audit:
+            from .ai_auditor import run_ai_audit
+
+            report.ai_insights = run_ai_audit(
+                report,
+                model_id=cfg.ai_model_id,
+                udf_sources=extract_udf_sources(self._plan),
+            )
+        return report
 
     # ---- actions -----------------------------------------------------
     def _get_config(self):

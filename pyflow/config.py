@@ -32,6 +32,8 @@ class PyFlowConfig:
     memory_budget_bytes: int | None = None   # total across workers; None = off
     inline_result_bytes: int = 8 << 20       # bigger task outputs go to disk
     shuffle_dir: str | None = None
+    telemetry_path: str | None = None
+    ai_model_id: str = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
 
     verbose: bool = False
 
@@ -57,6 +59,18 @@ class PyFlowConfig:
         if self.memory_budget_bytes is not None and self.memory_budget_bytes < 1:
             raise ValueError(
                 f"memory_budget_bytes must be >= 1 or None, got {self.memory_budget_bytes}")
+        if self.telemetry_path is not None:
+            try:
+                path = os.fspath(self.telemetry_path)
+            except TypeError as exc:
+                raise TypeError("telemetry_path must be a .jsonl path or None") from exc
+            if not isinstance(path, str) or not path.strip():
+                raise ValueError("telemetry_path must be a non-empty .jsonl path")
+            if os.path.splitext(path)[1].lower() != ".jsonl":
+                raise ValueError("telemetry_path must have a .jsonl extension")
+            self.telemetry_path = path
+        if not isinstance(self.ai_model_id, str) or not self.ai_model_id.strip():
+            raise ValueError("ai_model_id must be a non-empty string")
 
     def copy(self, **kw) -> "PyFlowConfig":
         return replace(self, **kw)

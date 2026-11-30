@@ -30,6 +30,7 @@ Changelog = "https://github.com/Ajit-coder237/pyflow/blob/main/CHANGELOG.md"
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "ruff>=0.5"]
 bench = ["pandas", "duckdb", "psutil"]
+ai = ["transformers>=4.40.0", "torch>=2.1.0"]
 
 [build-system]
 requires = ["setuptools>=68"]

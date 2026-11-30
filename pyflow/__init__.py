@@ -4,6 +4,7 @@ from .dataframe import DataFrame, GroupByFrame, stop
 from .executor import Executor
 from .distributed import WorkerServer, RemoteScheduler
 from .scheduler import LocalScheduler, Task, TaskResult
+from .preflight import PreflightReport
 
 __version__ = "0.3.0"
 __all__ = [
@@ -11,4 +12,5 @@ __all__ = [
     "PyFlowConfig", "get_config", "set_config",
     "WorkerServer", "RemoteScheduler",
     "LocalScheduler", "Task", "TaskResult",
+    "PreflightReport",
 ]

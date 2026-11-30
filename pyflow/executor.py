@@ -10,6 +10,9 @@
   partitioning) instead of growing without bound.
 """
 from __future__ import annotations
+from collections import Counter
+from datetime import datetime, timezone
+import json
 import math
 import os
 import shutil
@@ -203,6 +206,7 @@ class Executor:
         self.shuffle_dir = os.path.join(base, f"pyflow-{uuid.uuid4().hex[:8]}")
         os.makedirs(self.shuffle_dir)
         self.stats: list[dict] = []
+        self._join_strategies: list[str] = []
         self._n_workers = int(getattr(self.scheduler, "n_workers", self.config.n_workers))
         self._shared_fs = bool(getattr(self.scheduler, "shared_fs", False))
         if self.config.memory_budget_bytes and not self._shared_fs:
@@ -242,22 +246,109 @@ class Executor:
 
     # ---- public entry points -----------------------------------------
     def eval(self, root: PlanNode) -> list[Partition]:
-        root = self._begin(root, root_needs_all=True)
-        return self._eval(root)
+        stats_start = len(self.stats)
+        strategy_start = len(self._join_strategies)
+        optimized = root
+        try:
+            optimized = self._begin(root, root_needs_all=True)
+            parts = self._eval(optimized)
+        except BaseException:
+            if self.config.telemetry_path is not None:
+                self._write_telemetry(
+                    "FAILED", 0, stats_start, strategy_start, optimized
+                )
+            raise
+        if self.config.telemetry_path is not None:
+            try:
+                self._write_telemetry(
+                    "SUCCESS", sum(part.nrows for part in parts), stats_start,
+                    strategy_start, optimized
+                )
+            except BaseException:
+                self._release(parts)
+                raise
+        return parts
 
     def count(self, root: PlanNode) -> int:
-        root = self._begin(root, root_needs_all=False)
-        if isinstance(root, (ScanCSV,) + _NARROW):
-            base, ops = self._split(root)
-            srcs, release = self._sources(base)
-            res = self._run("count", srcs, ops, ("count",))
-            self._release(release)
-            return int(sum(res))
-        parts = self._eval(root)
+        stats_start = len(self.stats)
+        strategy_start = len(self._join_strategies)
+        optimized = root
         try:
-            return sum(p.nrows for p in parts)
-        finally:
-            self._release(parts)             # result partitions may live on disk
+            optimized = self._begin(root, root_needs_all=False)
+            if isinstance(optimized, (ScanCSV,) + _NARROW):
+                base, ops = self._split(optimized)
+                srcs, release = self._sources(base)
+                result = int(sum(self._run("count", srcs, ops, ("count",))))
+                self._release(release)
+            else:
+                parts = self._eval(optimized)
+                try:
+                    result = sum(part.nrows for part in parts)
+                finally:
+                    self._release(parts)
+        except BaseException:
+            if self.config.telemetry_path is not None:
+                self._write_telemetry(
+                    "FAILED", 0, stats_start, strategy_start, optimized
+                )
+            raise
+        if self.config.telemetry_path is not None:
+            self._write_telemetry(
+                "SUCCESS", result, stats_start, strategy_start, optimized
+            )
+        return result
+
+    def _write_telemetry(self, status: str, rows_out: int, stats_start: int,
+                         strategy_start: int, optimized: PlanNode) -> None:
+        path = self.config.telemetry_path
+        if path is None:
+            return
+        counts = Counter()
+        pending = [optimized]
+        while pending:
+            node = pending.pop()
+            counts[getattr(node, "name", type(node).__name__)] += 1
+            pending.extend(node.children)
+
+        run_stats = self.stats[stats_start:]
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "status": status,
+            "operators": dict(sorted(counts.items())),
+            "join_strategies": self._join_strategies[strategy_start:],
+            "rows_out": rows_out,
+            "spill_bytes": sum(item.get("spill_bytes", 0) for item in run_stats),
+            "spill_count": sum(item.get("spill_count", 0) for item in run_stats),
+            "task_wall_max": max(
+                (item.get("task_wall_max", 0.0) for item in run_stats), default=0.0
+            ),
+            "task_wall_sum": sum(item.get("task_wall_sum", 0.0) for item in run_stats),
+            "num_workers": self._n_workers,
+            "task_budget": self._task_budget(),
+        }
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "a", encoding="utf-8", newline="\n") as telemetry:
+            telemetry.write(json.dumps(record, separators=(",", ":"), allow_nan=False))
+            telemetry.write("\n")
+
+    def _spill_metrics(self, values) -> tuple[int, int]:
+        if self.config.telemetry_path is None:
+            return 0, 0
+        total_bytes = file_count = 0
+        pending = [values]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, Partition):
+                paths = value.paths or []
+                total_bytes += sum(os.path.getsize(path) for path in paths)
+                file_count += len(paths)
+            elif isinstance(value, Block):
+                if value.path:
+                    total_bytes += os.path.getsize(value.path)
+                    file_count += 1
+            elif isinstance(value, (list, tuple)):
+                pending.extend(value)
+        return total_bytes, file_count
 
     def _header(self, scan: ScanCSV) -> list[str]:
         key = (scan.path, scan.delimiter)
@@ -348,23 +439,31 @@ class Executor:
         tasks = [Task(f"{tag}-{i}", timed, (stage_task, src, ops, sink, env, f"{tag}{i}", i))
                  for i, src in enumerate(srcs)]
         out, times = self._submit(tasks, f"{kind} stage {self._stage}")
-        self._record(kind, self._stage, len(tasks), times)
+        spill_bytes, spill_count = self._spill_metrics(out)
+        self._record(kind, self._stage, len(tasks), times,
+                     spill_bytes=spill_bytes, spill_count=spill_count)
         return out
 
     def _submit(self, tasks, what):
         t0 = time.perf_counter()
         res = self.scheduler.run(tasks)
         out, times, walls = [], [], []
+        failure = None
         for t in tasks:
             r = res[t.id]
             if not r.ok:
-                raise RuntimeError(f"{what}: task {t.id} failed after retries:\n{r.error}")
+                if failure is None:
+                    failure = f"{what}: task {t.id} failed after retries:\n{r.error}"
+                continue
             (wall, cpu), value = r.value
             times.append(cpu)
             walls.append(wall)
             out.append(value)
         self._last_wall = time.perf_counter() - t0
         self._last_task_walls = walls
+        if failure is not None:
+            self._record("failed", self._stage, len(tasks), times, operation=what)
+            raise RuntimeError(failure)
         return out, times
 
     def _record(self, kind, stage, n_tasks, times, **extra):
@@ -374,7 +473,9 @@ class Executor:
                "task_cpu_sum": sum(times),                      # total work (CPU s)
                "task_wall_max": max(walls) if walls else 0.0,
                "task_wall_sum": sum(walls),
-               "wall": getattr(self, "_last_wall", 0.0)}
+               "wall": getattr(self, "_last_wall", 0.0),
+               "spill_bytes": extra.pop("spill_bytes", 0),
+               "spill_count": extra.pop("spill_count", 0)}
         rec.update(extra)
         self.stats.append(rec)
         if self.config.verbose:
@@ -428,9 +529,11 @@ class Executor:
                        env, f"{tag}{i}", i))
                  for i, g in enumerate(groups)]
         parts, times = self._submit(tasks, "reduce-agg")
+        spill_bytes, spill_count = self._spill_metrics(parts)
         self._record("reduce-agg", self._stage, len(tasks), times, buckets=nb,
                      shuffle_bytes=sum(sizes), disk_shuffle_bytes=self._on_disk(outs),
-                     bucket_sizes=sizes)
+                     bucket_sizes=sizes,
+                     spill_bytes=spill_bytes, spill_count=spill_count)
         self._cleanup(outs)
         return parts
 
@@ -472,9 +575,11 @@ class Executor:
         parts, times = self._submit(tasks, "broadcast-join")
         self._release(release)
         self._release(build_parts)
+        spill_bytes, spill_count = self._spill_metrics(parts)
         self._record("broadcast-join", self._stage, len(tasks), times,
                      strategy="broadcast",
-                     broadcast_bytes=sum(p.nbytes for p in build_parts))
+                     broadcast_bytes=sum(p.nbytes for p in build_parts),
+                     spill_bytes=spill_bytes, spill_count=spill_count)
         return parts
 
     def _join(self, node: Join) -> list[Partition]:
@@ -494,11 +599,13 @@ class Executor:
                     rparts = self._eval(right_node)
                     rbytes = sum(p.nbytes for p in rparts)
                     if rbytes <= thresh:
+                        self._join_strategies.append("broadcast")
                         return self._broadcast_join(
                             left_node, rparts, lcols_est, rcols_est,
                             node.on, node.how, swap=False)
                     # Right turned out larger than threshold; fall through to shuffle
                     # using already-evaluated rparts!
+                    self._join_strategies.append("shuffle")
                     return self._shuffle_join(
                         left_node, right_node, node, pre_right=rparts)
             # Candidate 2: inner join where left is small and right is large
@@ -506,12 +613,15 @@ class Executor:
                 lparts = self._eval(left_node)
                 lbytes = sum(p.nbytes for p in lparts)
                 if lbytes <= thresh:
+                    self._join_strategies.append("broadcast")
                     return self._broadcast_join(
                         right_node, lparts, lcols_est, rcols_est,
                         node.on, node.how, swap=True)
+                self._join_strategies.append("shuffle")
                 return self._shuffle_join(
                     left_node, right_node, node, pre_left=lparts)
 
+        self._join_strategies.append("shuffle")
         return self._shuffle_join(left_node, right_node, node)
 
     def _shuffle_join(self, left_node: PlanNode, right_node: PlanNode,
@@ -576,11 +686,13 @@ class Executor:
                        f"{tag}{i}", i))
                  for i, (lb, rb) in enumerate(jobs)]
         parts, times = self._submit(tasks, "reduce-join")
+        spill_bytes, spill_count = self._spill_metrics(parts)
         self._record("reduce-join", self._stage, len(tasks), times, buckets=nb,
                      strategy="shuffle",
                      shuffle_bytes=sum(lsz) + sum(rsz), skew_splits=n_split,
                      disk_shuffle_bytes=self._on_disk(louts) + self._on_disk(routs),
-                     bucket_sizes=[a + b for a, b in zip(lsz, rsz)])
+                     bucket_sizes=[a + b for a, b in zip(lsz, rsz)],
+                     spill_bytes=spill_bytes, spill_count=spill_count)
         self._cleanup(louts)
         self._cleanup(routs)
         return parts
@@ -599,7 +711,9 @@ class Executor:
                       (reduce_concat_task, self._gather(outs, [b]), env, f"{tag}{b}", b))
                  for b in range(n)]
         parts, times = self._submit(tasks, "reduce-concat")
-        self._record("reduce-concat", self._stage, n, times, buckets=n)
+        spill_bytes, spill_count = self._spill_metrics(parts)
+        self._record("reduce-concat", self._stage, n, times, buckets=n,
+                     spill_bytes=spill_bytes, spill_count=spill_count)
         self._cleanup(outs)
         return parts
 
@@ -629,7 +743,10 @@ class Executor:
             for p in parts:
                 got.append(p)
                 total += p.nrows
-        self._record("limit", self._stage, done_tasks, all_times, partitions_total=len(srcs))
+        spill_bytes, spill_count = self._spill_metrics(got)
+        self._record("limit", self._stage, done_tasks, all_times,
+                     partitions_total=len(srcs), spill_bytes=spill_bytes,
+                     spill_count=spill_count)
         self._release(release)
         # trim to exactly n rows in source order
         out_chunks, left = [], n
@@ -665,8 +782,10 @@ class Executor:
                        node.subset, env, f"{tag}{i}", i))
                  for i, g in enumerate(groups)]
         parts, times = self._submit(tasks, "reduce-distinct")
+        spill_bytes, spill_count = self._spill_metrics(parts)
         self._record("reduce-distinct", self._stage, len(tasks), times, buckets=nb,
-                     shuffle_bytes=sum(sizes), disk_shuffle_bytes=self._on_disk(outs))
+                     shuffle_bytes=sum(sizes), disk_shuffle_bytes=self._on_disk(outs),
+                     spill_bytes=spill_bytes, spill_count=spill_count)
         self._cleanup(outs)
         return parts
 
@@ -682,7 +801,6 @@ class Executor:
                  for i, src in enumerate(srcs)]
         raw, times = self._submit(tasks, "topn")
         self._release(release)
-        self._record("topn", self._stage, len(tasks), times, limit=node.n)
         cols = next((c for c, _r in raw if c), [])
         all_rows = [r for _c, rows in raw for r in rows]
         if cols and all_rows:
@@ -692,7 +810,11 @@ class Executor:
             all_rows = all_rows[:node.n]
         sink = CollectSink(env, f"{tag}-out")
         _rows_to_chunks(all_rows, cols, env["chunk_size"], sink)
-        return [sink.finish(0)]
+        parts = [sink.finish(0)]
+        spill_bytes, spill_count = self._spill_metrics(parts)
+        self._record("topn", self._stage, len(tasks), times, limit=node.n,
+                     spill_bytes=spill_bytes, spill_count=spill_count)
+        return parts
 
     def _sort(self, node: Sort) -> list[Partition]:
         base, ops = self._split(node.children[0])
@@ -707,7 +829,10 @@ class Executor:
                      for i, src in enumerate(srcs)]
             parts, times = self._submit(tasks, "sort-local")
             self._release(release)
-            self._record("sort", self._stage, len(tasks), times, partitions=len(parts))
+            spill_bytes, spill_count = self._spill_metrics(parts)
+            self._record("sort", self._stage, len(tasks), times,
+                         partitions=len(parts), spill_bytes=spill_bytes,
+                         spill_count=spill_count)
             return parts
 
         # Multi-partition parallel range-partitioned external merge sort
@@ -743,7 +868,9 @@ class Executor:
                   for i, p in enumerate(parts)]
         outs, ptimes = self._submit(ptasks, "sort-range-part")
         self._release(parts)
-        self._record("sort-range-part", self._stage, len(ptasks), ptimes)
+        spill_bytes, spill_count = self._spill_metrics(outs)
+        self._record("sort-range-part", self._stage, len(ptasks), ptimes,
+                     spill_bytes=spill_bytes, spill_count=spill_count)
 
         nb = len(splitters) + 1
         self._stage += 1
@@ -753,7 +880,9 @@ class Executor:
                         node.keys, node.ascending, env, f"{rtag}{b}", b))
                   for b in range(nb)]
         sorted_parts, rtimes = self._submit(rtasks, "sort-merge")
-        self._record("sort-merge", self._stage, nb, rtimes, buckets=nb)
+        spill_bytes, spill_count = self._spill_metrics(sorted_parts)
+        self._record("sort-merge", self._stage, nb, rtimes, buckets=nb,
+                     spill_bytes=spill_bytes, spill_count=spill_count)
         self._cleanup(outs)
         return sorted_parts
 
