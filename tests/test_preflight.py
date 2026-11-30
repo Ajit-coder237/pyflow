@@ -1,9 +1,13 @@
 """Static preflight plan and UDF inspection tests."""
 import json
+import sys
+import types
+from unittest.mock import Mock, patch
 
 import pytest
 
 from pyflow import DataFrame, PreflightReport, PyFlowConfig
+from pyflow.ai_auditor import build_audit_prompt, run_ai_audit
 from pyflow.executor import Executor
 from pyflow.plan import GroupByAggregate, Join, Repartition, ScanCSV, Sort
 from pyflow.preflight import analyze_plan_static, inspect_udf_callable
@@ -245,21 +249,19 @@ def test_sample_preflight_reports_join_fanout(tmp_path):
     assert report.sizing_verdict == "OPTIMAL"
 
 
-def test_preflight_ai_audit_warning_and_disabled_telemetry(tmp_path):
+def test_sample_preflight_disables_telemetry(tmp_path):
     source_path = write_csv(
         str(tmp_path / "preflight.csv"), ["value"], [[index] for index in range(10)]
     )
     telemetry_path = tmp_path / "preflight" / "events.jsonl"
     report = DataFrame.read_csv(source_path).preflight(
         sample_fraction=0.1,
-        ai_audit=True,
         config=PyFlowConfig(
             n_workers=1, use_processes=False, telemetry_path=str(telemetry_path),
         ),
     )
 
     assert report.sample_rows_in == 1
-    assert any("AI auditing is not implemented" in warning for warning in report.warnings)
     assert not telemetry_path.exists()
 
 
@@ -304,6 +306,95 @@ def test_telemetry_none_creates_no_file_and_path_is_validated(tmp_path):
 
     with pytest.raises(ValueError, match="jsonl"):
         PyFlowConfig(telemetry_path=str(tmp_path / "events.txt"))
+
+
+def test_ai_audit_import_error_explains_optional_install():
+    report = PreflightReport()
+    expected = 'Optional AI dependencies are not installed. Install them with: pip install "pyflow[ai]"'
+
+    with patch.dict(sys.modules, {"transformers": None}):
+        with pytest.raises(ImportError, match="pip install") as exc_info:
+            run_ai_audit(report)
+    assert str(exc_info.value) == expected
+
+    transformers = types.ModuleType("transformers")
+    transformers.pipeline = Mock()
+    with patch.dict(sys.modules, {"torch": None, "transformers": transformers}):
+        with pytest.raises(ImportError) as exc_info:
+            run_ai_audit(report)
+    assert str(exc_info.value) == expected
+
+
+def test_build_audit_prompt_includes_report_and_udf_evidence():
+    report = PreflightReport(
+        stages=[{
+            "stage_id": 2,
+            "operators": ["ScanCSV", "Join"],
+            "shuffle_risk": True,
+            "sort_risk": False,
+            "outer_join_risk": False,
+        }],
+        warnings=["Join has no keys and forms a Cartesian product."],
+        udf_issues=["worker UDF imports heavyweight module 'pandas'."],
+        sizing_verdict="TOO_SMALL",
+        estimated_peak_bytes=10 << 20,
+        task_budget_bytes=2 << 20,
+        num_workers=2,
+    )
+
+    prompt = build_audit_prompt(
+        report, ["def transform(row):\n    return row['value']"]
+    )
+
+    assert "Stage 2: ScanCSV -> Join" in prompt
+    assert "Cartesian product" in prompt
+    assert "TOO_SMALL" in prompt
+    assert "Projected peak memory: 10.0 MB total" in prompt
+    assert "task budget: 2.0 MB per worker" in prompt
+    assert "def transform(row)" in prompt
+
+
+def test_run_ai_audit_uses_bounded_mocked_local_pipeline():
+    report = PreflightReport(stages=[])
+    generator = Mock(return_value=[{"generated_text": "Use a selective join key."}])
+    transformers = types.ModuleType("transformers")
+    transformers.pipeline = Mock(return_value=generator)
+    torch = types.ModuleType("torch")
+
+    with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
+        insights = run_ai_audit(report, model_id="test/local-model")
+
+    assert insights == "Use a selective join key."
+    transformers.pipeline.assert_called_once_with(
+        "text-generation", model="test/local-model"
+    )
+    assert generator.call_args.kwargs["max_new_tokens"] == 256
+    assert generator.call_args.kwargs["do_sample"] is False
+
+
+def test_preflight_ai_audit_populates_report_and_summary(tmp_path):
+    source_path, _ = _write_inputs(tmp_path)
+    df = DataFrame.read_csv(source_path).map(_clean_udf)
+    config = PyFlowConfig(n_workers=2, memory_budget_bytes=8 << 20)
+    with patch(
+        "pyflow.ai_auditor.run_ai_audit",
+        return_value="Use a selective filter before materialization.",
+    ) as audit:
+        report = df.preflight(ai_audit=True, config=config)
+
+    assert report.ai_insights == "Use a selective filter before materialization."
+    assert "AI Insights:" in report.summary()
+    assert report.ai_insights in report.summary()
+    audit.assert_called_once()
+    assert audit.call_args.kwargs["model_id"] == config.ai_model_id
+    assert any("_clean_udf" in snippet for snippet in audit.call_args.kwargs["udf_sources"])
+
+
+def test_ai_model_id_must_be_non_empty():
+    with pytest.raises(ValueError, match="ai_model_id"):
+        PyFlowConfig(ai_model_id="")
+    with pytest.raises(ValueError, match="ai_model_id"):
+        PyFlowConfig(ai_model_id="  ")
 
 
 @pytest.mark.parametrize(

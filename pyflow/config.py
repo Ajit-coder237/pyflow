@@ -33,6 +33,7 @@ class PyFlowConfig:
     inline_result_bytes: int = 8 << 20       # bigger task outputs go to disk
     shuffle_dir: str | None = None
     telemetry_path: str | None = None
+    ai_model_id: str = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
 
     verbose: bool = False
 
@@ -68,6 +69,8 @@ class PyFlowConfig:
             if os.path.splitext(path)[1].lower() != ".jsonl":
                 raise ValueError("telemetry_path must have a .jsonl extension")
             self.telemetry_path = path
+        if not isinstance(self.ai_model_id, str) or not self.ai_model_id.strip():
+            raise ValueError("ai_model_id must be a non-empty string")
 
     def copy(self, **kw) -> "PyFlowConfig":
         return replace(self, **kw)

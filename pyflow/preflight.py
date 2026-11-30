@@ -1,4 +1,4 @@
-"""Static plan and Python-callable checks that never submit execution tasks."""
+"""Plan analysis, sampled sizing, and Python-callable checks for preflight reports."""
 from __future__ import annotations
 
 import ast
@@ -48,6 +48,9 @@ class PreflightReport:
     sample_rows_out: int | None = None
     sample_fanout_ratio: float | None = None
     effective_sample_fraction: float | None = None
+    task_budget_bytes: int | None = None
+    num_workers: int | None = None
+    ai_insights: str | None = None
 
     def __post_init__(self):
         verdicts = {"STATIC_ONLY", "TOO_SMALL", "OPTIMAL", "OVER_PROVISIONED"}
@@ -58,7 +61,7 @@ class PreflightReport:
         if not 0.0 <= self.completion_confidence <= 1.0:
             raise ValueError("completion_confidence must be between 0.0 and 1.0")
         for name in ("total_source_rows", "total_source_bytes", "sample_rows_in",
-                     "sample_rows_out"):
+                     "sample_rows_out", "task_budget_bytes", "num_workers"):
             value = getattr(self, name)
             if value is not None and value < 0:
                 raise ValueError(f"{name} must be non-negative or None")
@@ -114,6 +117,9 @@ class PreflightReport:
             lines.extend(f"  - {issue}" for issue in self.udf_issues)
         else:
             lines.append("  (none)")
+        if self.ai_insights is not None:
+            lines.append("AI Insights:")
+            lines.extend(f"  {line}" for line in self.ai_insights.splitlines())
         return "\n".join(lines)
 
     def __str__(self) -> str:
@@ -215,6 +221,38 @@ def _iter_nodes(root: PlanNode):
         yield from _iter_nodes(child)
 
 
+def _udf_callables(plan: PlanNode):
+    seen: set[int] = set()
+    for node in _iter_nodes(plan):
+        candidates = []
+        if isinstance(node, (MapRows, WithColumn)):
+            candidates.append(node.fn)
+        if isinstance(node, Filter):
+            predicate_fn = getattr(node.predicate, "fn", None)
+            if callable(predicate_fn):
+                candidates.append(predicate_fn)
+        for fn in candidates:
+            if id(fn) not in seen:
+                seen.add(id(fn))
+                yield fn
+
+
+def extract_udf_sources(plan: PlanNode, max_chars: int = 2_000) -> list[str]:
+    """Return bounded source snippets for Python callables attached to the plan."""
+    snippets = []
+    for fn in _udf_callables(plan):
+        try:
+            source = textwrap.dedent(inspect.getsource(fn)).strip()
+        except (OSError, TypeError):
+            continue
+        if source:
+            if len(source) > max_chars:
+                source = source[:max_chars].rstrip() + "\n# [source truncated]"
+            name = getattr(fn, "__qualname__", type(fn).__name__)
+            snippets.append(f"{name}:\n{source}")
+    return snippets
+
+
 def _update_stage_risks(stage: dict, node: PlanNode) -> None:
     stage["shuffle_risk"] |= isinstance(node, _SHUFFLE_NODES)
     stage["sort_risk"] |= isinstance(node, (Sort, TopN))
@@ -234,11 +272,9 @@ def _completion_confidence(stages: list[dict], warnings: list[str],
 def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> PreflightReport:
     """Analyze the optimized plan without executing tasks or reading CSV data rows.
 
-    CSV schema checks inspect only the header. ``config`` is accepted so callers can
-    keep the same preflight interface as future sizing stages; this stage does not
-    estimate memory or choose a sizing verdict beyond ``STATIC_ONLY``.
+    CSV schema checks inspect only the header. The optional config contributes worker
+    and per-worker budget context for report consumers but does not execute the plan.
     """
-    del config
     optimized = optimize(plan)
     warnings: list[str] = []
     warning_set: set[str] = set()
@@ -387,27 +423,24 @@ def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> P
 
     build_stages(optimized)
 
-    udf_issues: list[str] = []
-    seen_callables: set[int] = set()
-    for node in _iter_nodes(optimized):
-        candidates = []
-        if isinstance(node, (MapRows, WithColumn)):
-            candidates.append(node.fn)
-        if isinstance(node, Filter):
-            predicate_fn = getattr(node.predicate, "fn", None)
-            if callable(predicate_fn):
-                candidates.append(predicate_fn)
-        for fn in candidates:
-            if id(fn) not in seen_callables:
-                seen_callables.add(id(fn))
-                udf_issues.extend(inspect_udf_callable(fn))
+    udf_issues = [
+        issue for fn in _udf_callables(optimized)
+        for issue in inspect_udf_callable(fn)
+    ]
     udf_issues = list(dict.fromkeys(udf_issues))
+    workers = config.n_workers if config is not None else None
+    task_budget = (
+        config.memory_budget_bytes // max(1, config.n_workers)
+        if config is not None and config.memory_budget_bytes is not None else None
+    )
 
     return PreflightReport(
         stages=stages,
         warnings=warnings,
         udf_issues=udf_issues,
         completion_confidence=_completion_confidence(stages, warnings, udf_issues),
+        task_budget_bytes=task_budget,
+        num_workers=workers,
     )
 
 
@@ -591,6 +624,8 @@ def run_sample_preflight(plan: PlanNode, config: PyFlowConfig,
         report.effective_sample_fraction = effective_fraction
         report.sample_fanout_ratio = rows_out / max(1, sample_rows_in)
         report.estimated_peak_bytes = projected_peak
+        report.task_budget_bytes = task_budget
+        report.num_workers = workers
 
         if task_budget is None:
             report.sizing_verdict = "STATIC_ONLY"

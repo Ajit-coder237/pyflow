@@ -117,9 +117,11 @@ df.join(dept, on="department").filter(df["age"] > 25).explain()
 executing tasks. Pass a positive `sample_fraction` to execute a deterministic micro-sample in a
 temporary directory and estimate peak memory. Configure optional JSONL execution telemetry with
 `PyFlowConfig(telemetry_path="runs.jsonl")`; sampled preflight runs never write telemetry.
+For a local Hugging Face review of the findings and UDF source, install `pip install "pyflow[ai]"`.
+The first audit may download the configured model if it is not already cached.
 
 ```python
-report = df.preflight(sample_fraction=0.01)
+report = df.preflight(sample_fraction=0.01, ai_audit=True)
 print(report.summary())
 ```
 

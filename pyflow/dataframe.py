@@ -13,7 +13,9 @@ from .plan import (
     Repartition, Sort, Distinct,
 )
 from .predicate import Column, _coerce
-from .preflight import PreflightReport, analyze_plan_static, run_sample_preflight
+from .preflight import (
+    PreflightReport, analyze_plan_static, extract_udf_sources, run_sample_preflight,
+)
 from . import config as _config_module
 
 # ----------------------------- default engine --------------------------
@@ -152,11 +154,12 @@ class DataFrame:
             else analyze_plan_static(self._plan, cfg)
         )
         if ai_audit:
-            report.warnings.append(
-                "AI auditing is not implemented in Stage A; no external model was invoked."
-            )
-            report.completion_confidence = max(
-                0.0, round(report.completion_confidence - 0.08, 2)
+            from .ai_auditor import run_ai_audit
+
+            report.ai_insights = run_ai_audit(
+                report,
+                model_id=cfg.ai_model_id,
+                udf_sources=extract_udf_sources(self._plan),
             )
         return report
 
