@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: pyflow-live-demo
+    runtime: python
+    plan: free
+    buildCommand: python -m pip install --upgrade pip && python -m pip install -e . && python -m pip install -r demo/requirements.txt
+    startCommand: streamlit run demo/app.py --server.address 0.0.0.0 --server.port $PORT --server.headless true --browser.gatherUsageStats false
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
