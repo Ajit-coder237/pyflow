@@ -3,11 +3,23 @@
 Rewrites a PlanNode tree into an equivalent, cheaper PlanNode tree without
 mutating the input nodes.
 """
+
 from __future__ import annotations
 
 from .plan import (
-    PlanNode, ScanCSV, Filter, Project, MapRows, WithColumn, Limit,
-    GroupByAggregate, Join, Repartition, Sort, TopN, Distinct,
+    PlanNode,
+    ScanCSV,
+    Filter,
+    Project,
+    MapRows,
+    WithColumn,
+    Limit,
+    GroupByAggregate,
+    Join,
+    Repartition,
+    Sort,
+    TopN,
+    Distinct,
 )
 from .predicate import And, Predicate
 
@@ -93,8 +105,9 @@ def _push_conjuncts(conjuncts: list[Predicate], node: PlanNode, header_fn) -> Pl
 
     # Merge adjacent Filter
     if isinstance(node, Filter):
-        return _push_conjuncts(conjuncts + _split_conjuncts(node.predicate),
-                               node.children[0], header_fn)
+        return _push_conjuncts(
+            conjuncts + _split_conjuncts(node.predicate), node.children[0], header_fn
+        )
 
     # Push past Project if all referenced columns are statically known
     if isinstance(node, Project):
@@ -172,8 +185,12 @@ def _push_conjuncts(conjuncts: list[Predicate], node: PlanNode, header_fn) -> Pl
                 if not pushed:
                     stay.append(p)
 
-            left_child = _push_conjuncts(lpush, node.children[0], header_fn) if lpush else node.children[0]
-            right_child = _push_conjuncts(rpush, node.children[1], header_fn) if rpush else node.children[1]
+            left_child = (
+                _push_conjuncts(lpush, node.children[0], header_fn) if lpush else node.children[0]
+            )
+            right_child = (
+                _push_conjuncts(rpush, node.children[1], header_fn) if rpush else node.children[1]
+            )
             res = Join(left_child, right_child, list(node.on), node.how, node.num_partitions)
             return Filter(res, _combine_conjuncts(stay)) if stay else res
 

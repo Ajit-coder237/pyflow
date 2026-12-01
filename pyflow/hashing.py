@@ -6,6 +6,7 @@ decides *where data goes* must therefore be deterministic across processes and
 machines. Numbers keep Python's value-based hash so that 1 and 1.0 (which compare
 equal) land in the same bucket, matching join/group equality semantics.
 """
+
 from __future__ import annotations
 import zlib
 
@@ -19,8 +20,8 @@ def stable_hash1(v) -> int:
         return zlib.crc32(v.encode("utf-8", "surrogatepass"))
     if v is None:
         return _NONE
-    if isinstance(v, (int, float)):          # bool is an int subclass
-        return hash(v) & 0xFFFFFFFF          # numeric hash is not randomised
+    if isinstance(v, (int, float)):  # bool is an int subclass
+        return hash(v) & 0xFFFFFFFF  # numeric hash is not randomised
     if isinstance(v, bytes):
         return zlib.crc32(v)
     return zlib.crc32(repr(v).encode("utf-8", "surrogatepass"))

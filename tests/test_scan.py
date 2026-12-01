@@ -1,4 +1,5 @@
 """Byte-range splitting must read every row exactly once, for any split size."""
+
 import pytest
 
 from pyflow import io as pio
@@ -20,10 +21,15 @@ def read_all_ranges(path, split_bytes, delim=","):
 def test_exactly_once(tmp_path, split, newline, trailing):
     rows = make_people(120, seed=2)
     cols = ["id", "k_str", "k_int", "x", "y"]
-    p = write_csv(str(tmp_path / "a.csv"), cols, [[r[c] for c in cols] for r in rows],
-                  newline=newline, trailing_newline=trailing)
+    p = write_csv(
+        str(tmp_path / "a.csv"),
+        cols,
+        [[r[c] for c in cols] for r in rows],
+        newline=newline,
+        trailing_newline=trailing,
+    )
     got, ranges = read_all_ranges(p, split)
-    assert [r["id"] for r in got] == [r["id"] for r in rows]       # order preserved too
+    assert [r["id"] for r in got] == [r["id"] for r in rows]  # order preserved too
     # ranges tile the data region with no gaps or overlap
     for (s1, e1), (s2, _e2) in zip(ranges, ranges[1:]):
         assert e1 == s2
@@ -35,7 +41,7 @@ def test_header_only_and_empty(tmp_path):
     assert got == []
     header, types, ranges = pio.plan_scan(p, 10, 1, ",", False)
     chunks = list(pio.iter_range_chunks(p, *ranges[0], header, types))
-    assert chunks and list(chunks[0].columns) == ["a", "b"]       # schema survives
+    assert chunks and list(chunks[0].columns) == ["a", "b"]  # schema survives
 
 
 def test_blank_lines_ragged_rows_and_bom(tmp_path):
@@ -43,8 +49,7 @@ def test_blank_lines_ragged_rows_and_bom(tmp_path):
     with open(p, "wb") as f:
         f.write(b"\xef\xbb\xbfa,b,c\n1,2,3\n\n4,5\n6,7,8\n")
     got, _ = read_all_ranges(p, 5)
-    assert got == [{"a": 1, "b": 2, "c": 3}, {"a": 4, "b": 5, "c": None},
-                   {"a": 6, "b": 7, "c": 8}]
+    assert got == [{"a": 1, "b": 2, "c": 3}, {"a": 4, "b": 5, "c": None}, {"a": 6, "b": 7, "c": 8}]
 
 
 def test_type_inference_is_file_wide(tmp_path):
@@ -52,7 +57,7 @@ def test_type_inference_is_file_wide(tmp_path):
     p = write_csv(str(tmp_path / "t.csv"), ["i", "s", "f"], rows)
     got, _ = read_all_ranges(p, 40)
     assert all(isinstance(r["i"], int) and isinstance(r["s"], str) for r in got)
-    assert all(isinstance(r["f"], float) for r in got)     # float col stays float in every chunk
+    assert all(isinstance(r["f"], float) for r in got)  # float col stays float in every chunk
 
 
 def test_mixed_values_fall_back_without_crashing(tmp_path):
@@ -67,9 +72,10 @@ def test_multiline_quoted_fields_use_sequential_scan(tmp_path):
     p = str(tmp_path / "q.csv")
     open(p, "w", newline="").write('id,txt\n1,"line one\nline two"\n2,plain\n3,"a,b"\n')
     header, types, ranges = pio.plan_scan(p, 8, 1, ",", multiline=None)
-    assert ranges is None                              # auto-detected
+    assert ranges is None  # auto-detected
     from pyflow import DataFrame
     from helpers import make_engine
+
     with make_engine("threads-adaptive") as eng:
         out = DataFrame.read_csv(p).collect(engine=eng)
     assert out[0]["txt"] == "line one\nline two" and len(out) == 3 and out[2]["txt"] == "a,b"
@@ -82,4 +88,4 @@ def test_usecols_parses_only_requested(tmp_path):
     ch = next(pio.iter_range_chunks(p, *ranges[0], header, types, usecols={"id", "y"}))
     assert list(ch.columns) == ["id", "y"]
     ch0 = next(pio.iter_range_chunks(p, *ranges[0], header, types, usecols=set()))
-    assert ch0.num_rows == 30 and ch0.columns == {}     # rows counted, nothing parsed
+    assert ch0.num_rows == 30 and ch0.columns == {}  # rows counted, nothing parsed

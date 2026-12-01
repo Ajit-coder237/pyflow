@@ -4,6 +4,7 @@
   (b) LocalScheduler (process pool), one worker process killed mid-run
 Tasks are fixed-length sleeps so the numbers isolate scheduling/recovery overhead.
 """
+
 import json
 import os
 import sys
@@ -35,7 +36,7 @@ def remote(kill):
 def local(kill):
     d = tempfile.mkdtemp()
     sch = LocalScheduler(2, use_processes=True)
-    sch.run([Task("warm", tt.echo, (0,))])                 # exclude pool start-up
+    sch.run([Task("warm", tt.echo, (0,))])  # exclude pool start-up
     tasks = [Task(f"t{i}", tt.slow, (SLEEP, i)) for i in range(N)]
     if kill:
         tasks.insert(10, Task("boom", tt.crash_once, (os.path.join(d, "m"), "ok")))
@@ -52,8 +53,15 @@ if __name__ == "__main__":
     out = {}
     for kill in (False, True):
         dt, ok = remote(kill)
-        out[f"remote_{'worker_killed' if kill else 'baseline'}"] = {"seconds": round(dt, 2), "all_tasks_ok": ok}
+        out[f"remote_{'worker_killed' if kill else 'baseline'}"] = {
+            "seconds": round(dt, 2),
+            "all_tasks_ok": ok,
+        }
     for kill in (False, True):
         dt, ok, rs = local(kill)
-        out[f"local_{'process_crash' if kill else 'baseline'}"] = {"seconds": round(dt, 2), "all_tasks_ok": ok, "pool_restarts": rs}
+        out[f"local_{'process_crash' if kill else 'baseline'}"] = {
+            "seconds": round(dt, 2),
+            "all_tasks_ok": ok,
+            "pool_restarts": rs,
+        }
     print(json.dumps(out, indent=1))

@@ -4,6 +4,7 @@ Every predicate can report which columns it reads (``columns()``), which lets th
 planner prune CSV columns that nothing downstream needs. ``None`` means "unknown,
 assume all columns".
 """
+
 from __future__ import annotations
 import pickle
 
@@ -30,9 +31,14 @@ class Predicate:
         """Return a copy with column names remapped, or None if not safely rewritable."""
         return None
 
-    def __and__(self, other): return And(self, _coerce(other))
-    def __or__(self, other):  return Or(self, _coerce(other))
-    def __invert__(self):     return Not(self)
+    def __and__(self, other):
+        return And(self, _coerce(other))
+
+    def __or__(self, other):
+        return Or(self, _coerce(other))
+
+    def __invert__(self):
+        return Not(self)
 
 
 class Comparison(Predicate):
@@ -48,12 +54,18 @@ class Comparison(Predicate):
     def mask(self, columns):
         vals = _col(columns, self.col)
         o, op = self.other, self.op
-        if op == "gt": return [v is not None and v >  o for v in vals]
-        if op == "ge": return [v is not None and v >= o for v in vals]
-        if op == "lt": return [v is not None and v <  o for v in vals]
-        if op == "le": return [v is not None and v <= o for v in vals]
-        if op == "eq": return [v == o for v in vals]
-        if op == "ne": return [v is not None and v != o for v in vals]
+        if op == "gt":
+            return [v is not None and v > o for v in vals]
+        if op == "ge":
+            return [v is not None and v >= o for v in vals]
+        if op == "lt":
+            return [v is not None and v < o for v in vals]
+        if op == "le":
+            return [v is not None and v <= o for v in vals]
+        if op == "eq":
+            return [v == o for v in vals]
+        if op == "ne":
+            return [v is not None and v != o for v in vals]
         raise ValueError(op)
 
 
@@ -88,35 +100,48 @@ class IsNull(Predicate):
 
 
 class And(Predicate):
-    def __init__(self, a, b): self.a, self.b = a, b
+    def __init__(self, a, b):
+        self.a, self.b = a, b
+
     def columns(self):
         ca, cb = self.a.columns(), self.b.columns()
         return None if ca is None or cb is None else ca | cb
+
     def rename_columns(self, mapping: dict[str, str]) -> "Predicate | None":
         ra, rb = self.a.rename_columns(mapping), self.b.rename_columns(mapping)
         return And(ra, rb) if (ra is not None and rb is not None) else None
+
     def mask(self, columns):
         return [x and y for x, y in zip(self.a.mask(columns), self.b.mask(columns))]
 
 
 class Or(Predicate):
-    def __init__(self, a, b): self.a, self.b = a, b
+    def __init__(self, a, b):
+        self.a, self.b = a, b
+
     def columns(self):
         ca, cb = self.a.columns(), self.b.columns()
         return None if ca is None or cb is None else ca | cb
+
     def rename_columns(self, mapping: dict[str, str]) -> "Predicate | None":
         ra, rb = self.a.rename_columns(mapping), self.b.rename_columns(mapping)
         return Or(ra, rb) if (ra is not None and rb is not None) else None
+
     def mask(self, columns):
         return [x or y for x, y in zip(self.a.mask(columns), self.b.mask(columns))]
 
 
 class Not(Predicate):
-    def __init__(self, a): self.a = a
-    def columns(self): return self.a.columns()
+    def __init__(self, a):
+        self.a = a
+
+    def columns(self):
+        return self.a.columns()
+
     def rename_columns(self, mapping: dict[str, str]) -> "Predicate | None":
         ra = self.a.rename_columns(mapping)
         return Not(ra) if ra is not None else None
+
     def mask(self, columns):
         return [not x for x in self.a.mask(columns)]
 
@@ -132,7 +157,7 @@ class ExprPredicate(Predicate):
         self.expr = expr
         self.code = compile(expr, "<pyflow-expr>", "eval")
 
-    def __getstate__(self):          # code objects are not picklable
+    def __getstate__(self):  # code objects are not picklable
         return {"expr": self.expr}
 
     def __setstate__(self, state):
@@ -140,7 +165,7 @@ class ExprPredicate(Predicate):
         self.code = compile(self.expr, "<pyflow-expr>", "eval")
 
     def columns(self):
-        return set(self.code.co_names)   # superset of the columns it reads
+        return set(self.code.co_names)  # superset of the columns it reads
 
     def mask(self, columns):
         n = _num_rows(columns)
@@ -151,7 +176,7 @@ class ExprPredicate(Predicate):
             env = dict(zip(keys, vals))
             try:
                 out.append(bool(eval(code, {"__builtins__": {}}, env)))
-            except TypeError:        # e.g. None > 3 : SQL-style "unknown" => False
+            except TypeError:  # e.g. None > 3 : SQL-style "unknown" => False
                 out.append(False)
         return out
 
@@ -166,17 +191,38 @@ class CallablePredicate(Predicate):
 
 class Column:
     """Column reference usable in filter expressions: df['age'] > 25."""
-    def __init__(self, name: str): self.name = name
-    def __gt__(self, o): return Comparison(self.name, "gt", o)
-    def __ge__(self, o): return Comparison(self.name, "ge", o)
-    def __lt__(self, o): return Comparison(self.name, "lt", o)
-    def __le__(self, o): return Comparison(self.name, "le", o)
-    def __eq__(self, o): return Comparison(self.name, "eq", o)   # type: ignore
-    def __ne__(self, o): return Comparison(self.name, "ne", o)   # type: ignore
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __gt__(self, o):
+        return Comparison(self.name, "gt", o)
+
+    def __ge__(self, o):
+        return Comparison(self.name, "ge", o)
+
+    def __lt__(self, o):
+        return Comparison(self.name, "lt", o)
+
+    def __le__(self, o):
+        return Comparison(self.name, "le", o)
+
+    def __eq__(self, o):
+        return Comparison(self.name, "eq", o)  # type: ignore
+
+    def __ne__(self, o):
+        return Comparison(self.name, "ne", o)  # type: ignore
+
     __hash__ = object.__hash__
-    def isin(self, values): return IsIn(self.name, values)
-    def isnull(self): return IsNull(self.name)
-    def notnull(self): return IsNull(self.name, negate=True)
+
+    def isin(self, values):
+        return IsIn(self.name, values)
+
+    def isnull(self):
+        return IsNull(self.name)
+
+    def notnull(self):
+        return IsNull(self.name, negate=True)
 
 
 def _coerce(obj) -> Predicate:

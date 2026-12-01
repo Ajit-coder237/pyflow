@@ -4,6 +4,7 @@ State shapes:  sum/mean -> [total, n_non_null]   count -> [n]   min/max -> [valu
 Aggregates ignore NULLs (None). sum/mean/min/max of an all-NULL group is None;
 count of an all-NULL group is 0. ``count`` over the pseudo-column "*" counts rows.
 """
+
 from __future__ import annotations
 
 SUPPORTED = ("sum", "count", "mean", "min", "max")
@@ -11,30 +12,42 @@ _INF, _NINF = float("inf"), float("-inf")
 
 
 def init_state(fn: str) -> list:
-    if fn in ("sum", "mean"): return [0, 0]
-    if fn == "count":         return [0]
-    if fn == "min":           return [_INF]
-    if fn == "max":           return [_NINF]
+    if fn in ("sum", "mean"):
+        return [0, 0]
+    if fn == "count":
+        return [0]
+    if fn == "min":
+        return [_INF]
+    if fn == "max":
+        return [_NINF]
     raise ValueError(f"Unsupported aggregation {fn!r}. Supported: {list(SUPPORTED)}")
 
 
 def merge_into(dst: list, src: list, fn: str) -> None:
     if fn in ("sum", "mean"):
-        dst[0] += src[0]; dst[1] += src[1]
+        dst[0] += src[0]
+        dst[1] += src[1]
     elif fn == "count":
         dst[0] += src[0]
     elif fn == "min":
-        if src[0] < dst[0]: dst[0] = src[0]
+        if src[0] < dst[0]:
+            dst[0] = src[0]
     elif fn == "max":
-        if src[0] > dst[0]: dst[0] = src[0]
+        if src[0] > dst[0]:
+            dst[0] = src[0]
 
 
 def finalize(state: list, fn: str):
-    if fn == "count": return state[0]
-    if fn == "sum":   return state[0] if state[1] else None
-    if fn == "mean":  return state[0] / state[1] if state[1] else None
-    if fn == "min":   return None if state[0] == _INF else state[0]
-    if fn == "max":   return None if state[0] == _NINF else state[0]
+    if fn == "count":
+        return state[0]
+    if fn == "sum":
+        return state[0] if state[1] else None
+    if fn == "mean":
+        return state[0] / state[1] if state[1] else None
+    if fn == "min":
+        return None if state[0] == _INF else state[0]
+    if fn == "max":
+        return None if state[0] == _NINF else state[0]
     raise ValueError(fn)
 
 
@@ -89,9 +102,12 @@ def partial_aggregate(chunk, keys: list[str], specs, into: dict | None = None) -
             if f == "count":
                 s[0] += 1
             elif f == "sum" or f == "mean":
-                s[0] += v; s[1] += 1
+                s[0] += v
+                s[1] += 1
             elif f == "min":
-                if v < s[0]: s[0] = v
+                if v < s[0]:
+                    s[0] = v
             elif f == "max":
-                if v > s[0]: s[0] = v
+                if v > s[0]:
+                    s[0] = v
     return result
