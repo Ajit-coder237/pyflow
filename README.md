@@ -91,7 +91,7 @@ cross-platform testing, focused bug fixes, and reproducible benchmark reports.
 - **Budgeted spilling**: Grace-style hash partitioning and external merge sort under a memory budget.
 - **Schedulers**: thread pool, process pool, or TCP workers, with retries and crash recovery.
 - **SQL NULL semantics** in joins and aggregates.
-- **Well tested**: 162 tests, including randomized comparison against reference
+- **Well tested**: 208 tests, including randomized comparison against reference
   implementations and fault injection ([docs/VALIDATION.md](docs/VALIDATION.md)).
 
 ## Usage
@@ -155,7 +155,8 @@ Zipf-skew, chunk-size, and process-mode workloads.
 5. **Fault tolerance**: lost worker processes are replaced and their tasks re-run; a dead
    TCP worker's tasks are re-queued on other workers.
 
-Deeper treatment: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+New to the code? Start with the [plain-language technical guide](docs/TECHNICAL_GUIDE.md).
+For a deeper execution-model reference, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What changed from v0.1 (and why)
 

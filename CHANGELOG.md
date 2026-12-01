@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Plain-language technical guide covering the public API, execution flow, module map,
+  measured progress, and known limitations.
 - Preflight memory sizing now reports calibrated low/high peak estimates, dominant stage
   components, and a distinct `UNCERTAIN` verdict when the budget overlaps the estimate.
 - Outer-join sizing handles a fully sampled small dimension without scaling its unmatched
