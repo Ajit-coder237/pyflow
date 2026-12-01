@@ -159,6 +159,28 @@ div[role="radiogroup"] label:hover * {
 p, li {
   color: #42505d;
 }
+
+/* Strong heading contrast on the light application surfaces. */
+.stApp h1,
+.stApp h2,
+.stApp h3,
+.stApp h4,
+.stApp h5,
+.stApp h6,
+.stApp [data-testid="stMarkdownContainer"] h1,
+.stApp [data-testid="stMarkdownContainer"] h2,
+.stApp [data-testid="stMarkdownContainer"] h3,
+.stApp [data-testid="stHeadingWithActionElements"] h1,
+.stApp [data-testid="stHeadingWithActionElements"] h2,
+.stApp [data-testid="stHeadingWithActionElements"] h3 {
+  color: #17222e !important;
+  opacity: 1 !important;
+}
+/* The overview hero is intentionally dark and keeps its white headline. */
+.stApp .hero h1 {
+  color: #ffffff !important;
+}
+
 </style>
 """,
     unsafe_allow_html=True,
