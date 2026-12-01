@@ -188,9 +188,7 @@ def run_demo(n: int, workers: int, fraction: float):
     with tempfile.TemporaryDirectory(prefix="pyflow_showcase_") as tmp:
         path = Path(tmp) / "orders.csv"
         with path.open("w", newline="", encoding="utf-8") as file:
-            writer = csv.DictWriter(
-                file, fieldnames=["order_id", "user_id", "region", "amount"]
-            )
+            writer = csv.DictWriter(file, fieldnames=["order_id", "user_id", "region", "amount"])
             writer.writeheader()
             for i in range(n):
                 writer.writerow(
@@ -237,7 +235,15 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-pages = ["Overview", "Live demo", "Architecture", "Benchmarks", "Preflight", "Codebase"]
+pages = [
+    "Overview",
+    "Live demo",
+    "Data workbench",
+    "Architecture",
+    "Benchmarks",
+    "Preflight",
+    "Codebase",
+]
 page = st.radio("Sections", pages, horizontal=True, label_visibility="collapsed")
 st.markdown('<div class="rule"></div>', unsafe_allow_html=True)
 
@@ -284,11 +290,23 @@ if page == "Overview":
     section("The idea", "A small engine. Real systems problems.", "PYFLOW / 0.3")
     cols = st.columns(3, gap="medium")
     with cols[0]:
-        feature("01 / PLAN", "Describe the work", "A lazy DataFrame API builds a logical plan that can be inspected and rewritten before execution.")
+        feature(
+            "01 / PLAN",
+            "Describe the work",
+            "A lazy DataFrame API builds a logical plan that can be inspected and rewritten before execution.",
+        )
     with cols[1]:
-        feature("02 / EXECUTE", "Move data deliberately", "Streaming narrow operations, hash exchange, adaptive reduce partitions and disk-backed spill.")
+        feature(
+            "02 / EXECUTE",
+            "Move data deliberately",
+            "Streaming narrow operations, hash exchange, adaptive reduce partitions and disk-backed spill.",
+        )
     with cols[2]:
-        feature("03 / CONTROL", "Recover and observe", "Thread, process and TCP workers with bounded retries, stage statistics and preflight inspection.")
+        feature(
+            "03 / CONTROL",
+            "Recover and observe",
+            "Thread, process and TCP workers with bounded retries, stage statistics and preflight inspection.",
+        )
 
     section("Positioning", "What PyFlow is — and is not")
     st.markdown(
@@ -305,15 +323,21 @@ if page == "Overview":
 elif page == "Live demo":
     st.markdown('<div class="kicker">Interactive experiment / 01</div>', unsafe_allow_html=True)
     st.title("Run a query.")
-    st.write("Generate a reproducible orders dataset, inspect its preflight report, then execute a lazy query with PyFlow. The timing below is measured on this machine, not a published benchmark.")
+    st.write(
+        "Generate a reproducible orders dataset, inspect its preflight report, then execute a lazy query with PyFlow. The timing below is measured on this machine, not a published benchmark."
+    )
     section("Workload controls", "Choose the experiment")
     a, b, c = st.columns([1.2, 1, 1])
     with a:
-        row_count = st.select_slider("Input rows", options=[1000, 5000, 10000, 25000, 50000], value=10000)
+        row_count = st.select_slider(
+            "Input rows", options=[1000, 5000, 10000, 25000, 50000], value=10000
+        )
     with b:
         workers = st.selectbox("Thread workers", [1, 2, 4], index=0)
     with c:
-        sample = st.selectbox("Preflight sample", [0.01, 0.02, 0.05, 0.1], index=2, format_func=lambda x: f"{x:.0%}")
+        sample = st.selectbox(
+            "Preflight sample", [0.01, 0.02, 0.05, 0.1], index=2, format_func=lambda x: f"{x:.0%}"
+        )
     st.markdown(
         '<div class="code-label">Query pipeline</div><div class="flow">'
         '<div class="flow-node"><b>Read CSV</b><small>Generated orders</small></div><div class="flow-arrow">→</div>'
@@ -344,7 +368,9 @@ elif page == "Live demo":
         m4.metric("Observed time", f"{elapsed:.3f} s")
         st.markdown("#### Query output")
         st.dataframe(rows, use_container_width=True, hide_index=True)
-        tab_plan, tab_preflight, tab_stats = st.tabs(["Optimized plan", "Preflight report", "Stage statistics"])
+        tab_plan, tab_preflight, tab_stats = st.tabs(
+            ["Optimized plan", "Preflight report", "Stage statistics"]
+        )
         with tab_plan:
             st.caption("Plan produced by PyFlow's explain interface.")
             st.code(str(plan), language="text")
@@ -356,12 +382,142 @@ elif page == "Live demo":
                 st.dataframe(stats, use_container_width=True, hide_index=True)
             else:
                 st.info("This query did not emit stage-stat records.")
-        st.caption("The timer covers query execution after preflight. Re-run under the same settings for a repeat observation; results vary with machine load.")
+        st.caption(
+            "The timer covers query execution after preflight. Re-run under the same settings for a repeat observation; results vary with machine load."
+        )
+
+
+elif page == "Data workbench":
+    st.markdown('<div class="kicker">Bring your own data / 02</div>', unsafe_allow_html=True)
+    st.title("Validate. Process. Inspect.")
+    st.write(
+        "Upload a small CSV, inspect its quality, then execute a real group-by aggregation with PyFlow. Uploads are processed temporarily and are not retained."
+    )
+    from workbench import MAX_UPLOAD_BYTES, MAX_ROWS, execute_csv_pipeline, validate_csv_bytes
+
+    uploaded = st.file_uploader(
+        "Choose a CSV file", type=["csv"], help="UTF-8 CSV; maximum 5 MiB and 50,000 data rows."
+    )
+    if uploaded is not None:
+        try:
+            payload = uploaded.getvalue()
+            validation = validate_csv_bytes(payload)
+            st.session_state["pyflow_upload_bytes"] = payload
+            st.session_state["pyflow_upload_name"] = uploaded.name
+            st.session_state["pyflow_upload_validation"] = validation
+            st.success(
+                f"Validated {validation['row_count']:,} rows ? {validation['column_count']} columns."
+            )
+        except (ValueError, UnicodeError) as exc:
+            st.session_state.pop("pyflow_upload_bytes", None)
+            st.session_state.pop("pyflow_upload_validation", None)
+            st.error(str(exc))
+
+    validation = st.session_state.get("pyflow_upload_validation")
+    payload = st.session_state.get("pyflow_upload_bytes")
+    if validation and payload:
+        section("01 / Data quality", "What is inside this file")
+        a, b, c, d = st.columns(4)
+        a.metric("Rows", f"{validation['row_count']:,}")
+        b.metric("Columns", validation["column_count"])
+        c.metric("Missing cells", f"{validation['missing_cells']:,}")
+        d.metric("Duplicate rows", f"{validation['duplicate_rows']:,}")
+        st.dataframe(validation["schema"], use_container_width=True, hide_index=True)
+        if validation["warnings"]:
+            for warning in validation["warnings"]:
+                st.warning(warning)
+        else:
+            st.success("No missing values or duplicate rows detected by the validation pass.")
+        with st.expander("Preview uploaded data", expanded=False):
+            st.dataframe(validation["preview"], use_container_width=True, hide_index=True)
+
+        numeric_columns = [
+            item["column"]
+            for item in validation["schema"]
+            if item["inferred_type"] in ("int", "float")
+        ]
+        all_columns = validation["columns"]
+        if not numeric_columns:
+            st.error(
+                "No numeric column was detected. The validation report is available, but this aggregation requires a numeric column."
+            )
+        elif len(all_columns) < 2:
+            st.error("At least two columns are required: one grouping key and one numeric value.")
+        else:
+            section("02 / PyFlow pipeline", "Configure the actual execution")
+            left, right, third = st.columns(3)
+            group_options = [c for c in all_columns if c not in numeric_columns] or all_columns
+            with left:
+                group_column = st.selectbox("Group by", group_options, key="upload_group")
+            with right:
+                value_column = st.selectbox(
+                    "Aggregate numeric column", numeric_columns, key="upload_value"
+                )
+            with third:
+                workers = st.selectbox("Thread workers", [1, 2, 4], index=0, key="upload_workers")
+            if group_column == value_column:
+                st.warning("Select different grouping and numeric columns.")
+            run = st.button(
+                "Execute with PyFlow", type="primary", disabled=(group_column == value_column)
+            )
+            if run:
+                try:
+                    with st.spinner("Running preflight and executing the PyFlow query?"):
+                        result = execute_csv_pipeline(
+                            payload,
+                            group_column=group_column,
+                            value_column=value_column,
+                            workers=workers,
+                        )
+                    st.session_state["pyflow_upload_result"] = result
+                    st.session_state["pyflow_upload_result_key"] = (
+                        st.session_state.get("pyflow_upload_name"),
+                        group_column,
+                        value_column,
+                        workers,
+                    )
+                except Exception as exc:
+                    st.session_state.pop("pyflow_upload_result", None)
+                    st.error(f"{type(exc).__name__}: {exc}")
+
+        result = st.session_state.get("pyflow_upload_result")
+        if result and st.session_state.get("pyflow_upload_result_key", (None,))[
+            0
+        ] == st.session_state.get("pyflow_upload_name"):
+            section("03 / Execution evidence", "Results returned by the PyFlow engine")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Input rows", f"{result['input_rows']:,}")
+            m2.metric("Output groups", f"{len(result['rows']):,}")
+            m3.metric("Observed time", f"{result['elapsed_seconds']:.3f} s")
+            m4.metric("Python heap peak", f"{result['python_peak_bytes'] / (1024 * 1024):.1f} MiB")
+            st.caption(
+                f"Engine: {result['engine']} ? {result['execution_mode']} ? {result['workers']} worker(s) ? chunk size {result['chunk_size']:,}. Heap peak is tracemalloc, not process RSS."
+            )
+            st.markdown("#### Aggregated output")
+            st.dataframe(result["rows"], use_container_width=True, hide_index=True)
+            t1, t2, t3 = st.tabs(["Optimized plan", "Preflight", "Stage statistics"])
+            with t1:
+                st.code(str(result["optimized_plan"]), language="text")
+            with t2:
+                st.code(str(result["preflight"]), language="text")
+            with t3:
+                if result["stage_stats"]:
+                    st.dataframe(result["stage_stats"], use_container_width=True, hide_index=True)
+                else:
+                    st.info("No stage-stat records were emitted for this query.")
+            st.caption(
+                "The validation pass uses Python's standard CSV parser. Filtering, grouping, aggregation, sorting and collection are executed by PyFlow. Timing is a single live observation, not a comparative benchmark."
+            )
+        st.caption(
+            f"Safety limits: {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB upload ? {MAX_ROWS:,} rows ? temporary local processing only."
+        )
 
 elif page == "Architecture":
     st.markdown('<div class="kicker">System design / 02</div>', unsafe_allow_html=True)
     st.title("From a Python expression to distributed work.")
-    st.write("The public API describes a computation. The planner rewrites it. The scheduler executes stages and the engine adapts to observed partition sizes.")
+    st.write(
+        "The public API describes a computation. The planner rewrites it. The scheduler executes stages and the engine adapts to observed partition sizes."
+    )
     section("Execution lifecycle", "The path through PyFlow")
     st.markdown(
         """
@@ -385,17 +541,37 @@ elif page == "Architecture":
     section("Execution model", "Two kinds of work")
     a, b = st.columns(2)
     with a:
-        feature("NARROW / PIPELINED", "Keep it moving", "Filters, projections and row-wise transformations can be fused into streaming tasks. The engine avoids materialising every intermediate result.")
+        feature(
+            "NARROW / PIPELINED",
+            "Keep it moving",
+            "Filters, projections and row-wise transformations can be fused into streaming tasks. The engine avoids materialising every intermediate result.",
+        )
     with b:
-        feature("WIDE / SHUFFLE", "Exchange by key", "Group-by, joins and repartitioning require data exchange. Map tasks write buckets; reduce tasks consume the corresponding partitions.")
+        feature(
+            "WIDE / SHUFFLE",
+            "Exchange by key",
+            "Group-by, joins and repartitioning require data exchange. Map tasks write buckets; reduce tasks consume the corresponding partitions.",
+        )
     section("Adaptation", "Decisions informed by runtime evidence")
     a, b, c = st.columns(3)
     with a:
-        feature("01", "Coalesce", "Combine small adjacent shuffle buckets to avoid scheduling large numbers of tiny reduce tasks.")
+        feature(
+            "01",
+            "Coalesce",
+            "Combine small adjacent shuffle buckets to avoid scheduling large numbers of tiny reduce tasks.",
+        )
     with b:
-        feature("02", "Split skew", "Break oversized join-side blocks and replicate the counterpart where the join strategy permits.")
+        feature(
+            "02",
+            "Split skew",
+            "Break oversized join-side blocks and replicate the counterpart where the join strategy permits.",
+        )
     with c:
-        feature("03", "Spill", "Move partition state to disk and process bounded sub-buckets when in-memory working sets exceed the configured target.")
+        feature(
+            "03",
+            "Spill",
+            "Move partition state to disk and process bounded sub-buckets when in-memory working sets exceed the configured target.",
+        )
     st.markdown(
         '<div class="dark-band"><p><b>Recovery path:</b> bounded task retries, process-pool rebuild after worker loss, and TCP worker re-queueing. The current remote-worker validation is loopback-based; it is not a claim of production-hardened networking.</p></div>',
         unsafe_allow_html=True,
@@ -404,38 +580,115 @@ elif page == "Architecture":
 elif page == "Benchmarks":
     st.markdown('<div class="kicker">Experimental results / 03</div>', unsafe_allow_html=True)
     st.title("Measure the mechanisms.")
-    st.write("Published results from the repository's benchmark notes. Each experiment is tied to its own machine and workload; numbers from different suites should not be combined.")
-    section("Scaling study", "Multi-core process execution", "8-CPU WINDOWS · PYTHON 3.13.5 · 300K ROWS · ONE RUN")
+    st.write(
+        "Published results from the repository's benchmark notes. Each experiment is tied to its own machine and workload; numbers from different suites should not be combined."
+    )
+    section(
+        "Scaling study",
+        "Multi-core process execution",
+        "8-CPU WINDOWS · PYTHON 3.13.5 · 300K ROWS · ONE RUN",
+    )
     l, r = st.columns(2)
     with l:
         st.markdown("#### High-cardinality group-by")
-        st.bar_chart(pd.DataFrame({"Workers": ["1 worker", "2 workers", "4 workers", "8 workers"], "Wall time (s)": [70.41, 38.29, 20.27, 21.16]}), x="Workers", y="Wall time (s)", y_label="Seconds")
+        st.bar_chart(
+            pd.DataFrame(
+                {
+                    "Workers": ["1 worker", "2 workers", "4 workers", "8 workers"],
+                    "Wall time (s)": [70.41, 38.29, 20.27, 21.16],
+                }
+            ),
+            x="Workers",
+            y="Wall time (s)",
+            y_label="Seconds",
+        )
         st.caption("70.41 s → 20.27 s at 4 workers · 3.47× speedup")
     with r:
         st.markdown("#### Skewed join")
-        st.bar_chart(pd.DataFrame({"Workers": ["1 worker", "2 workers", "4 workers", "8 workers"], "Wall time (s)": [18.04, 4.52, 4.09, 4.31]}), x="Workers", y="Wall time (s)", y_label="Seconds")
+        st.bar_chart(
+            pd.DataFrame(
+                {
+                    "Workers": ["1 worker", "2 workers", "4 workers", "8 workers"],
+                    "Wall time (s)": [18.04, 4.52, 4.09, 4.31],
+                }
+            ),
+            x="Workers",
+            y="Wall time (s)",
+            y_label="Seconds",
+        )
         st.caption("18.04 s → 4.09 s at 4 workers · 4.41× speedup")
-    st.markdown("The 8-worker results flatten: process serialisation, IPC and contention offset additional parallelism.")
+    st.markdown(
+        "The 8-worker results flatten: process serialisation, IPC and contention offset additional parallelism."
+    )
     section("Mechanism-level evidence", "Before and after")
     st.dataframe(
         [
-            {"Experiment": "Adaptive coalescing · tiny group-by", "Baseline": "200 tasks · 42 ms", "Adaptive": "1 task · 4 ms"},
-            {"Experiment": "Skew join · longest reduce task CPU", "Baseline": "Static: 0.23 s", "Adaptive": "0.11 s"},
-            {"Experiment": "Memory budget · peak RSS", "Baseline": "Unbounded: 250 MB", "Adaptive": "16 MB target: 120 MB"},
-            {"Experiment": "Column pruning · runtime", "Baseline": "Off: 2.54 s", "Adaptive": "On: 1.47 s"},
-            {"Experiment": "Top-N fusion · sort + limit 20", "Baseline": "Full sort: 5.49 s", "Adaptive": "Top-N: 1.75 s"},
+            {
+                "Experiment": "Adaptive coalescing · tiny group-by",
+                "Baseline": "200 tasks · 42 ms",
+                "Adaptive": "1 task · 4 ms",
+            },
+            {
+                "Experiment": "Skew join · longest reduce task CPU",
+                "Baseline": "Static: 0.23 s",
+                "Adaptive": "0.11 s",
+            },
+            {
+                "Experiment": "Memory budget · peak RSS",
+                "Baseline": "Unbounded: 250 MB",
+                "Adaptive": "16 MB target: 120 MB",
+            },
+            {
+                "Experiment": "Column pruning · runtime",
+                "Baseline": "Off: 2.54 s",
+                "Adaptive": "On: 1.47 s",
+            },
+            {
+                "Experiment": "Top-N fusion · sort + limit 20",
+                "Baseline": "Full sort: 5.49 s",
+                "Adaptive": "Top-N: 1.75 s",
+            },
         ],
         use_container_width=True,
         hide_index=True,
     )
-    section("Baseline comparison", "PyFlow, pandas and DuckDB", "1-VCPU LINUX VM · 4 GB RAM · PYTHON 3.12.3 · 1M ROWS × 9 COLUMNS")
+    section(
+        "Baseline comparison",
+        "PyFlow, pandas and DuckDB",
+        "1-VCPU LINUX VM · 4 GB RAM · PYTHON 3.12.3 · 1M ROWS × 9 COLUMNS",
+    )
     st.dataframe(
         [
-            {"Workload": "Scan + count", "PyFlow": "0.91 s / 54 MB", "pandas": "0.99 s / 250 MB", "DuckDB": "0.20 s / 130 MB"},
-            {"Workload": "Filter + count", "PyFlow": "1.12 s / 55 MB", "pandas": "0.84 s / 250 MB", "DuckDB": "0.18 s / 131 MB"},
-            {"Workload": "Group-by mean", "PyFlow": "1.46 s / 63 MB", "pandas": "1.02 s / 250 MB", "DuckDB": "0.29 s / 134 MB"},
-            {"Workload": "1M distinct group-by", "PyFlow": "6.91 s / 447 MB", "pandas": "1.59 s / 246 MB", "DuckDB": "0.29 s / 164 MB"},
-            {"Workload": "Join + group-by", "PyFlow": "2.90 s / 167 MB", "pandas": "1.11 s / 250 MB", "DuckDB": "0.26 s / 136 MB"},
+            {
+                "Workload": "Scan + count",
+                "PyFlow": "0.91 s / 54 MB",
+                "pandas": "0.99 s / 250 MB",
+                "DuckDB": "0.20 s / 130 MB",
+            },
+            {
+                "Workload": "Filter + count",
+                "PyFlow": "1.12 s / 55 MB",
+                "pandas": "0.84 s / 250 MB",
+                "DuckDB": "0.18 s / 131 MB",
+            },
+            {
+                "Workload": "Group-by mean",
+                "PyFlow": "1.46 s / 63 MB",
+                "pandas": "1.02 s / 250 MB",
+                "DuckDB": "0.29 s / 134 MB",
+            },
+            {
+                "Workload": "1M distinct group-by",
+                "PyFlow": "6.91 s / 447 MB",
+                "pandas": "1.59 s / 246 MB",
+                "DuckDB": "0.29 s / 164 MB",
+            },
+            {
+                "Workload": "Join + group-by",
+                "PyFlow": "2.90 s / 167 MB",
+                "pandas": "1.11 s / 250 MB",
+                "DuckDB": "0.26 s / 136 MB",
+            },
         ],
         use_container_width=True,
         hide_index=True,
@@ -444,12 +697,16 @@ elif page == "Benchmarks":
         '<div class="dark-band"><p><b>Interpretation:</b> PyFlow uses less memory on streaming scans because it does not load the whole file. High-cardinality Python aggregation has substantial object overhead. The project is about implementing and measuring execution mechanisms, not claiming a blanket speed advantage. Spark was not benchmarked.</p></div>',
         unsafe_allow_html=True,
     )
-    st.markdown("[Read the full benchmark notes ↗](https://github.com/Ajit-coder237/pyflow/blob/main/docs/RESULTS.md)")
+    st.markdown(
+        "[Read the full benchmark notes ↗](https://github.com/Ajit-coder237/pyflow/blob/main/docs/RESULTS.md)"
+    )
 
 elif page == "Preflight":
     st.markdown('<div class="kicker">Workload inspection / 04</div>', unsafe_allow_html=True)
     st.title("Inspect risk before execution.")
-    st.write("Preflight analyses the planned workload and samples input to provide an early view of resource requirements and potential execution hazards.")
+    st.write(
+        "Preflight analyses the planned workload and samples input to provide an early view of resource requirements and potential execution hazards."
+    )
     section("Preflight pipeline", "What happens before the full run")
     st.markdown(
         """
@@ -465,9 +722,17 @@ elif page == "Preflight":
     )
     a, b = st.columns(2)
     with a:
-        feature("STATIC", "Plan-aware checks", "Inspect operators, execution barriers, schema issues and user-defined functions without running the full workload.")
+        feature(
+            "STATIC",
+            "Plan-aware checks",
+            "Inspect operators, execution barriers, schema issues and user-defined functions without running the full workload.",
+        )
     with b:
-        feature("SAMPLED", "Estimate from input", "Use a bounded, deterministic sample to estimate workload characteristics and surface a sizing verdict.")
+        feature(
+            "SAMPLED",
+            "Estimate from input",
+            "Use a bounded, deterministic sample to estimate workload characteristics and surface a sizing verdict.",
+        )
     st.markdown(
         '<div class="dark-band"><p><b>Current development status:</b> the checked-out presentation snapshot contains the earlier preflight API. The S0.1 memory-estimator replay and calibration hardening, and the S0.2 explainable auto-configuration API, should only be presented as completed after their implementation and validation have landed.</p></div>',
         unsafe_allow_html=True,
@@ -476,29 +741,67 @@ elif page == "Preflight":
 elif page == "Codebase":
     st.markdown('<div class="kicker">Inside the repository / 05</div>', unsafe_allow_html=True)
     st.title("A modular codebase.")
-    st.write("The engine is divided by responsibility: public API, logical planning, optimisation, execution, scheduling, data movement and workload inspection.")
+    st.write(
+        "The engine is divided by responsibility: public API, logical planning, optimisation, execution, scheduling, data movement and workload inspection."
+    )
     modules = [
-        ("dataframe.py", "Public API", "Constructors, lazy transformations, collect, explain and preflight entry points."),
+        (
+            "dataframe.py",
+            "Public API",
+            "Constructors, lazy transformations, collect, explain and preflight entry points.",
+        ),
         ("plan.py", "Logical model", "PlanNode types and relationships between operators."),
-        ("optimizer.py", "Plan rewrites", "Predicate pushdown, projection folding and Top-N fusion."),
-        ("executor.py", "Execution coordinator", "DAG evaluation, stage planning, adaptive shuffle and execution statistics."),
-        ("tasks.py / chunk.py", "Task and data model", "Picklable task functions, chunks and partition structures."),
-        ("scheduler.py", "Local scheduling", "Thread and process pools, task dispatch and retry behaviour."),
-        ("distributed.py", "Remote scheduling", "TCP workers, framed messages and worker re-queueing."),
-        ("config.py", "Runtime settings", "Worker count, chunk size, adaptive execution and memory budget."),
-        ("preflight.py", "Workload inspection", "Static plan analysis, UDF inspection and sampled sizing."),
+        (
+            "optimizer.py",
+            "Plan rewrites",
+            "Predicate pushdown, projection folding and Top-N fusion.",
+        ),
+        (
+            "executor.py",
+            "Execution coordinator",
+            "DAG evaluation, stage planning, adaptive shuffle and execution statistics.",
+        ),
+        (
+            "tasks.py / chunk.py",
+            "Task and data model",
+            "Picklable task functions, chunks and partition structures.",
+        ),
+        (
+            "scheduler.py",
+            "Local scheduling",
+            "Thread and process pools, task dispatch and retry behaviour.",
+        ),
+        (
+            "distributed.py",
+            "Remote scheduling",
+            "TCP workers, framed messages and worker re-queueing.",
+        ),
+        (
+            "config.py",
+            "Runtime settings",
+            "Worker count, chunk size, adaptive execution and memory budget.",
+        ),
+        (
+            "preflight.py",
+            "Workload inspection",
+            "Static plan analysis, UDF inspection and sampled sizing.",
+        ),
         ("io.py", "Input layer", "CSV byte-range reading, parsing and schema inference."),
-        ("ai_auditor.py", "Optional AI review", "An optional explanation layer; it does not make execution decisions."),
+        (
+            "ai_auditor.py",
+            "Optional AI review",
+            "An optional explanation layer; it does not make execution decisions.",
+        ),
     ]
     for start in range(0, len(modules), 2):
         left, right = st.columns(2, gap="medium")
-        for col, item in zip((left, right), modules[start:start + 2]):
+        for col, item in zip((left, right), modules[start : start + 2]):
             name, role, description = item
             with col:
                 st.markdown(
                     f'<div class="feature" style="min-height:122px;margin-bottom:.7rem">'
                     f'<div class="num">{role.upper()}</div><h3 style="font-family:DM Mono;font-size:.88rem">{name}</h3>'
-                    f'<p>{description}</p></div>',
+                    f"<p>{description}</p></div>",
                     unsafe_allow_html=True,
                 )
     section("API sketch", "A query stays lazy until collection")
