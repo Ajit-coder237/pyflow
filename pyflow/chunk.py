@@ -57,6 +57,11 @@ class Chunk:
         if columns is None:
             first = next((c for c in chunks if c.columns), None)
             columns = list(first.columns) if first else []
+        if len(chunks) == 1:
+            ch = chunks[0]
+            if not ch.columns:
+                return cls({c: [] for c in columns}, ch.num_rows)
+            return cls({c: list(ch.columns[c]) for c in columns}, ch.num_rows)
         out = {c: [] for c in columns}
         total = 0
         for ch in chunks:
