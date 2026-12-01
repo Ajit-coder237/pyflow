@@ -1,30 +1,50 @@
 """Plan analysis, sampled sizing, and Python-callable checks for preflight reports."""
+
 from __future__ import annotations
 
 import ast
 import csv
 import copy
+import hashlib
+import heapq
 import inspect
 import math
 import os
-import pickle
+import random
 import sys
 import tempfile
 import textwrap
 import tracemalloc
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Literal
 
 from .config import PyFlowConfig
-from .executor import Executor
+from .executor import Executor, schema_of
 from .io import read_header
 from .optimizer import optimize
 from .plan import (
-    Distinct, Filter, GroupByAggregate, Join, Limit, MapRows, PlanNode, Project,
-    Repartition, ScanCSV, Sort, TopN, WithColumn,
+    Distinct,
+    Filter,
+    GroupByAggregate,
+    Join,
+    Limit,
+    MapRows,
+    PlanNode,
+    Project,
+    Repartition,
+    ScanCSV,
+    Sort,
+    TopN,
+    WithColumn,
 )
+from .stats import HyperLogLog, gee_ndv
+from .tasks import _ENTRY_BASE, _ENTRY_PER_AGG, _ENTRY_PER_KEY
 
-SizingVerdict = Literal["STATIC_ONLY", "TOO_SMALL", "OPTIMAL", "OVER_PROVISIONED"]
+SizingVerdict = Literal["STATIC_ONLY", "TOO_SMALL", "OPTIMAL", "OVER_PROVISIONED", "UNCERTAIN"]
+_MODEL_VERSION = "0.3.1"
+_DEFAULT_WORKER_BASELINE_BYTES = 30 << 20
 
 _BARRIER_NODES = (Join, GroupByAggregate, Sort, Distinct, Repartition, Limit, TopN)
 _SHUFFLE_NODES = (Join, GroupByAggregate, Sort, Distinct, Repartition)
@@ -41,6 +61,12 @@ class PreflightReport:
     udf_issues: list[str] = field(default_factory=list)
     sizing_verdict: str = "STATIC_ONLY"
     estimated_peak_bytes: int | None = None
+    estimated_peak_range: tuple[int, int] | None = None
+    dominant_component: str | None = None
+    component_breakdown: dict[str, int] = field(default_factory=dict)
+    model_version: str = _MODEL_VERSION
+    worker_baseline_bytes: int | None = None
+    estimated_rss_bytes: int | None = None
     completion_confidence: float = 1.0
     total_source_rows: int | None = None
     total_source_bytes: int | None = None
@@ -51,41 +77,81 @@ class PreflightReport:
     task_budget_bytes: int | None = None
     num_workers: int | None = None
     ai_insights: str | None = None
+    recommended_config: PyFlowConfig | None = None
 
     def __post_init__(self):
-        verdicts = {"STATIC_ONLY", "TOO_SMALL", "OPTIMAL", "OVER_PROVISIONED"}
+        verdicts = {"STATIC_ONLY", "TOO_SMALL", "OPTIMAL", "OVER_PROVISIONED", "UNCERTAIN"}
         if self.sizing_verdict not in verdicts:
             raise ValueError(f"Unsupported sizing verdict: {self.sizing_verdict!r}")
         if self.estimated_peak_bytes is not None and self.estimated_peak_bytes < 0:
             raise ValueError("estimated_peak_bytes must be non-negative or None")
+        if self.estimated_peak_range is not None:
+            low, high = self.estimated_peak_range
+            if low < 0 or high < low:
+                raise ValueError("estimated_peak_range must be non-negative and ordered")
+            if (
+                self.estimated_peak_bytes is not None
+                and not low <= self.estimated_peak_bytes <= high
+            ):
+                raise ValueError("estimated_peak_bytes must fall within estimated_peak_range")
+        if self.worker_baseline_bytes is not None and self.worker_baseline_bytes < 0:
+            raise ValueError("worker_baseline_bytes must be non-negative or None")
+        if self.estimated_rss_bytes is not None and self.estimated_rss_bytes < 0:
+            raise ValueError("estimated_rss_bytes must be non-negative or None")
         if not 0.0 <= self.completion_confidence <= 1.0:
             raise ValueError("completion_confidence must be between 0.0 and 1.0")
-        for name in ("total_source_rows", "total_source_bytes", "sample_rows_in",
-                     "sample_rows_out", "task_budget_bytes", "num_workers"):
+        for name in (
+            "total_source_rows",
+            "total_source_bytes",
+            "sample_rows_in",
+            "sample_rows_out",
+            "task_budget_bytes",
+            "num_workers",
+        ):
             value = getattr(self, name)
             if value is not None and value < 0:
                 raise ValueError(f"{name} must be non-negative or None")
-        if (self.sample_fanout_ratio is not None
-                and (not math.isfinite(self.sample_fanout_ratio)
-                     or self.sample_fanout_ratio < 0.0)):
+        if self.sample_fanout_ratio is not None and (
+            not math.isfinite(self.sample_fanout_ratio) or self.sample_fanout_ratio < 0.0
+        ):
             raise ValueError("sample_fanout_ratio must be finite and non-negative")
-        if (self.effective_sample_fraction is not None
-                and not 0.0 <= self.effective_sample_fraction <= 1.0):
+        if (
+            self.effective_sample_fraction is not None
+            and not 0.0 <= self.effective_sample_fraction <= 1.0
+        ):
             raise ValueError("effective_sample_fraction must be between 0.0 and 1.0")
 
     def summary(self) -> str:
-        estimated = (_format_bytes(self.estimated_peak_bytes)
-                     if self.estimated_peak_bytes is not None
-                     else "not estimated (static analysis)")
+        estimated = (
+            _format_bytes(self.estimated_peak_bytes)
+            if self.estimated_peak_bytes is not None
+            else "not estimated (static analysis)"
+        )
+        if self.estimated_peak_range is not None:
+            low, high = self.estimated_peak_range
+            estimated += f" (range {_format_bytes(low)} - {_format_bytes(high)})"
         lines = [
             "PyFlow Preflight Report",
             f"Sizing verdict: {self.sizing_verdict}",
             f"Estimated peak memory: {estimated}",
             f"Completion confidence: {self.completion_confidence:.0%}",
         ]
+        if self.dominant_component:
+            lines.append(f"Dominant component: {self.dominant_component}")
+        if self.component_breakdown:
+            lines.append("Peak-stage components:")
+            lines.extend(
+                f"  {name}: {_format_bytes(value)}"
+                for name, value in sorted(
+                    self.component_breakdown.items(), key=lambda item: -item[1]
+                )
+            )
+        if self.estimated_rss_bytes is not None:
+            lines.append(f"Estimated peak RSS: {_format_bytes(self.estimated_rss_bytes)}")
         if self.sample_rows_in is not None and self.sample_rows_out is not None:
-            sample = (f"Sample rows: {self.sample_rows_in:,} input -> "
-                      f"{self.sample_rows_out:,} output")
+            sample = (
+                f"Sample rows: {self.sample_rows_in:,} input -> {self.sample_rows_out:,} output"
+            )
             if self.sample_fanout_ratio is not None:
                 sample += f"; sample output/input ratio: {self.sample_fanout_ratio:.2f}x"
             if self.effective_sample_fraction is not None:
@@ -97,11 +163,13 @@ class PreflightReport:
         for stage in self.stages:
             operators = " -> ".join(stage["operators"])
             risks = [
-                label for key, label in (
+                label
+                for key, label in (
                     ("shuffle_risk", "shuffle risk"),
                     ("sort_risk", "sort risk"),
                     ("outer_join_risk", "outer-join risk"),
-                ) if stage[key]
+                )
+                if stage[key]
             ]
             suffix = f" [{', '.join(risks)}]" if risks else ""
             deps = stage["depends_on"]
@@ -117,6 +185,23 @@ class PreflightReport:
             lines.extend(f"  - {issue}" for issue in self.udf_issues)
         else:
             lines.append("  (none)")
+        if self.recommended_config is not None:
+            config = self.recommended_config
+            memory_budget = (
+                f"{config.memory_budget_bytes:,}"
+                if config.memory_budget_bytes is not None
+                else "unset"
+            )
+            lines.extend(
+                (
+                    "Recommended config:",
+                    f"  n_workers: {config.n_workers}",
+                    f"  memory_budget_bytes: {memory_budget}",
+                    f"  broadcast_threshold_bytes: {config.broadcast_threshold_bytes:,}",
+                    f"  chunk_size: {config.chunk_size:,}",
+                    f"  model_version: {self.model_version}",
+                )
+            )
         if self.ai_insights is not None:
             lines.append("AI Insights:")
             lines.extend(f"  {line}" for line in self.ai_insights.splitlines())
@@ -191,7 +276,8 @@ def inspect_udf_callable(fn) -> list[str]:
         if isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 managed_open_calls.update(
-                    id(child) for child in ast.walk(item.context_expr)
+                    id(child)
+                    for child in ast.walk(item.context_expr)
                     if isinstance(child, ast.Call) and _is_open_call(child, import_paths)
                 )
 
@@ -259,8 +345,7 @@ def _update_stage_risks(stage: dict, node: PlanNode) -> None:
     stage["outer_join_risk"] |= isinstance(node, Join) and node.how in ("right", "outer")
 
 
-def _completion_confidence(stages: list[dict], warnings: list[str],
-                           udf_issues: list[str]) -> float:
+def _completion_confidence(stages: list[dict], warnings: list[str], udf_issues: list[str]) -> float:
     flag_count = sum(
         int(stage["shuffle_risk"]) + int(stage["sort_risk"]) + int(stage["outer_join_risk"])
         for stage in stages
@@ -318,7 +403,8 @@ def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> P
                 keys = set(node.on)
                 right_columns = [
                     column if column not in left_schema else f"{column}_right"
-                    for column in right_schema if column not in keys
+                    for column in right_schema
+                    if column not in keys
                 ]
                 result = list(left_schema) + right_columns
         else:
@@ -383,8 +469,7 @@ def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> P
     check_schema_and_risks(optimized)
 
     if not any(
-        isinstance(node, (Limit, TopN, Filter, GroupByAggregate))
-        for node in _iter_nodes(optimized)
+        isinstance(node, (Limit, TopN, Filter, GroupByAggregate)) for node in _iter_nodes(optimized)
     ):
         warn(
             "Final collection has no Limit, TopN, Filter, or GroupByAggregate; it may "
@@ -423,15 +508,13 @@ def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> P
 
     build_stages(optimized)
 
-    udf_issues = [
-        issue for fn in _udf_callables(optimized)
-        for issue in inspect_udf_callable(fn)
-    ]
+    udf_issues = [issue for fn in _udf_callables(optimized) for issue in inspect_udf_callable(fn)]
     udf_issues = list(dict.fromkeys(udf_issues))
     workers = config.n_workers if config is not None else None
     task_budget = (
         config.memory_budget_bytes // max(1, config.n_workers)
-        if config is not None and config.memory_budget_bytes is not None else None
+        if config is not None and config.memory_budget_bytes is not None
+        else None
     )
 
     return PreflightReport(
@@ -463,207 +546,987 @@ def _csv_data_rows(path: str, delimiter: str) -> int:
         return sum(1 for row in reader if row)
 
 
-def _deep_size(value, seen: set[int] | None = None) -> int:
-    seen = set() if seen is None else seen
-    value_id = id(value)
-    if value_id in seen:
-        return 0
-    seen.add(value_id)
-    size = sys.getsizeof(value)
-    if isinstance(value, dict):
-        size += sum(_deep_size(key, seen) + _deep_size(item, seen)
-                    for key, item in value.items())
-    elif isinstance(value, (list, tuple, set, frozenset)):
-        size += sum(_deep_size(item, seen) for item in value)
-    return size
+def _sample_row_count(total_rows: int, fraction: float) -> int:
+    return min(total_rows, max(1, int(total_rows * fraction))) if total_rows else 0
 
 
-def _sample_csv(path: str, delimiter: str, sample_path: str,
-                total_rows: int, fraction: float) -> tuple[int, int, int]:
+def _sample_csv_pair(
+    path: str,
+    delimiter: str,
+    sample_path: str,
+    larger_path: str,
+    total_rows: int,
+    fraction: float,
+    include_all: bool = False,
+) -> tuple[int, int]:
+    """Write nested deterministic samples using bounded-memory priority sampling.
+
+    Small build-side join relations may be kept whole to preserve duplicate keys.
+    """
     header, _ = read_header(path, delimiter)
-    sample_rows = min(total_rows, max(1, int(total_rows * fraction))) if total_rows else 0
-    deep_bytes = pickle_bytes = 0
-    with open(path, newline="", encoding="utf-8-sig") as source, \
-            open(sample_path, "w", newline="", encoding="utf-8") as target:
+    sample_rows = _sample_row_count(total_rows, fraction)
+    larger_rows = _sample_row_count(total_rows, min(1.0, fraction * 2.0))
+    if include_all:
+        sample_rows = larger_rows = total_rows
+    seed = int.from_bytes(
+        hashlib.blake2b(os.path.abspath(path).encode("utf-8"), digest_size=8).digest(),
+        "big",
+    )
+    selection_count = sample_rows if larger_rows == total_rows else larger_rows
+    priorities: list[tuple[int, int]] = []
+    rng = random.Random(seed)
+    row_index = 0
+    with open(path, newline="", encoding="utf-8-sig") as source:
         reader = csv.reader(source, delimiter=delimiter)
-        writer = csv.writer(target, delimiter=delimiter)
         next(reader, None)
-        writer.writerow(header)
-        row_index = sample_index = 0
-        target_index = (
-            (2 * sample_index + 1) * total_rows // (2 * sample_rows)
-            if sample_rows else total_rows
-        )
         for row in reader:
             if not row:
                 continue
-            if row_index == target_index:
-                writer.writerow(row)
-                deep_bytes += _deep_size(row)
-                pickle_bytes += len(pickle.dumps(row, protocol=pickle.HIGHEST_PROTOCOL))
-                sample_index += 1
-                target_index = (
-                    (2 * sample_index + 1) * total_rows // (2 * sample_rows)
-                    if sample_index < sample_rows else total_rows
-                )
+            if selection_count:
+                item = (-rng.getrandbits(64), -row_index)
+                if len(priorities) < selection_count:
+                    heapq.heappush(priorities, item)
+                elif item > priorities[0]:
+                    heapq.heapreplace(priorities, item)
             row_index += 1
-    if sample_index != sample_rows:
+
+    selected = sorted((-priority, -index) for priority, index in priorities)
+    sample_indices = {index for _priority, index in selected[:sample_rows]}
+    larger_indices = None if larger_rows == total_rows else {index for _priority, index in selected}
+    sample_index = larger_index = row_index = 0
+    with (
+        open(path, newline="", encoding="utf-8-sig") as source,
+        open(sample_path, "w", newline="", encoding="utf-8") as sample_file,
+        open(larger_path, "w", newline="", encoding="utf-8") as larger_file,
+    ):
+        reader = csv.reader(source, delimiter=delimiter)
+        sample_writer = csv.writer(sample_file, delimiter=delimiter)
+        larger_writer = csv.writer(larger_file, delimiter=delimiter)
+        next(reader, None)
+        sample_writer.writerow(header)
+        larger_writer.writerow(header)
+        for row in reader:
+            if not row:
+                continue
+            in_larger = larger_indices is None or row_index in larger_indices
+            if in_larger:
+                larger_writer.writerow(row)
+                larger_index += 1
+                if row_index in sample_indices:
+                    sample_writer.writerow(row)
+                    sample_index += 1
+            row_index += 1
+
+    if sample_index != sample_rows or larger_index != larger_rows:
         raise ValueError(
-            f"CSV source {path!r} changed while sampling: expected {sample_rows} "
-            f"rows but sampled {sample_index}"
+            f"CSV source {path!r} changed while sampling: expected {sample_rows} and "
+            f"{larger_rows} rows but sampled {sample_index} and {larger_index}"
         )
-    return sample_rows, deep_bytes, pickle_bytes
+    return sample_rows, larger_rows
 
 
-def _output_footprint(parts) -> tuple[int, int]:
-    deep_bytes = pickle_bytes = 0
-    seen: set[int] = set()
+def _measure_sample(executor: Executor, plan: PlanNode) -> tuple[int, int, int]:
+    tracing_started = not tracemalloc.is_tracing()
+    if tracing_started:
+        tracemalloc.start()
+    parts = []
+    try:
+        baseline, _peak = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        parts = executor.eval(plan)
+        rows_out = sum(part.nrows for part in parts)
+        output_bytes = sum(
+            chunk.estimated_bytes() for part in parts for chunk in part.iter_chunks()
+        )
+        _current, peak = tracemalloc.get_traced_memory()
+        return max(0, peak - baseline), rows_out, output_bytes
+    finally:
+        for part in parts:
+            part.remove_files()
+        if tracing_started:
+            tracemalloc.stop()
+
+
+def _sample_plan_stats(
+    executor: Executor, plan: PlanNode, distinct_keys: list[str] | None = None
+) -> tuple[int, int, list[tuple]]:
+    """Measure sample rows/bytes and optionally collect sampled group keys."""
+    parts = []
+    try:
+        parts = executor.eval(plan)
+        row_count = sum(part.nrows for part in parts)
+        output_bytes = 0
+        values: list[tuple] = []
+        for part in parts:
+            for chunk in part.iter_chunks():
+                output_bytes += chunk.estimated_bytes()
+                if distinct_keys is None:
+                    continue
+                if not distinct_keys:
+                    values.extend([()] * chunk.num_rows)
+                elif all(key in chunk.columns for key in distinct_keys):
+                    values.extend(zip(*(chunk.columns[key] for key in distinct_keys)))
+        return row_count, output_bytes, values
+    finally:
+        for part in parts:
+            part.remove_files()
+
+
+def _execution_stage_nodes(plan: PlanNode) -> tuple[list[list[PlanNode]], dict[int, int]]:
+    stages: list[list[PlanNode]] = []
+    node_stages: dict[int, int] = {}
+
+    def add(node: PlanNode) -> int:
+        stage_id = len(stages)
+        stages.append([node])
+        node_stages[id(node)] = stage_id
+        return stage_id
+
+    def build(node: PlanNode) -> tuple[int, bool]:
+        child_stages = [build(child) for child in node.children]
+        if isinstance(node, _BARRIER_NODES):
+            return add(node), True
+        if len(child_stages) == 1 and not child_stages[0][1]:
+            stage_id = child_stages[0][0]
+            stages[stage_id].append(node)
+            node_stages[id(node)] = stage_id
+            return stage_id, False
+        return add(node), False
+
+    build(plan)
+    return stages, node_stages
+
+
+def _scan_task_count(plan: PlanNode, source_info: dict, config: PyFlowConfig) -> int:
+    scans = {}
+    for node in _iter_nodes(plan):
+        if isinstance(node, ScanCSV):
+            key = (os.path.abspath(node.path), node.delimiter, node.multiline)
+            scans[key] = node
+    tasks = 0
+    for key, scan in scans.items():
+        if scan.multiline:
+            tasks += 1
+            continue
+        info = source_info.get(key)
+        if info is None:
+            path = os.path.abspath(scan.path)
+            info = next(
+                (
+                    record
+                    for record in source_info.values()
+                    if path in record.get("sample_paths", ())
+                ),
+                None,
+            )
+        if info is None:
+            continue
+        size = info["bytes"]
+        if config.scan_split_bytes is not None:
+            split_bytes = max(1, config.scan_split_bytes)
+        else:
+            split_bytes = max(4 << 20, min(64 << 20, size // max(1, config.n_workers * 4)))
+        tasks += max(1, math.ceil(size / split_bytes))
+    return max(1, tasks)
+
+
+def _plan_sample_fraction(plan: PlanNode, source_info: dict, fallback: float) -> float:
+    fractions = []
+    for node in _iter_nodes(plan):
+        if not isinstance(node, ScanCSV):
+            continue
+        path = os.path.abspath(node.path)
+        for info in source_info.values():
+            if path == info.get("sample_path"):
+                fractions.append(info["sample_fraction"])
+                break
+            if path == info.get("larger_path"):
+                fractions.append(info["larger_fraction"])
+                break
+    return min(fractions, default=fallback)
+
+
+def _worker_pid() -> int:
+    return os.getpid()
+
+
+@lru_cache(maxsize=1)
+def _idle_worker_baseline() -> tuple[int, bool]:
+    """Return one idle process-worker RSS measurement, or the documented fallback."""
+    try:
+        import psutil
+    except ImportError:
+        return _DEFAULT_WORKER_BASELINE_BYTES, False
+    try:
+        with ProcessPoolExecutor(max_workers=1) as pool:
+            pid = pool.submit(_worker_pid).result(timeout=30)
+            return psutil.Process(pid).memory_info().rss, True
+    except (OSError, RuntimeError, TimeoutError, psutil.Error):
+        return _DEFAULT_WORKER_BASELINE_BYTES, False
+
+
+def _full_plan_ndv(executor: Executor, plan: PlanNode, keys: list[str]) -> int:
+    """Compute an HLL cardinality from a full plan pass when explicitly requested."""
+    sketch = HyperLogLog()
+    parts = []
+    try:
+        parts = executor.eval(plan)
+        for part in parts:
+            for chunk in part.iter_chunks():
+                if keys:
+                    if all(key in chunk.columns for key in keys):
+                        for values in zip(*(chunk.columns[key] for key in keys)):
+                            sketch.add(values)
+                else:
+                    for _row in range(chunk.num_rows):
+                        sketch.add(())
+        return sketch.count()
+    finally:
+        for part in parts:
+            part.remove_files()
+
+
+def _model_components(
+    executor: Executor,
+    plan: PlanNode,
+    full_plan: PlanNode,
+    config: PyFlowConfig,
+    source_info: dict,
+    source_rows: int,
+    sample_fraction: float,
+    bytes_per_row: tuple[float, float, float],
+    stats: bool = False,
+) -> tuple[tuple[int, int, int], dict[str, int], str]:
+    """Estimate concurrent per-stage working sets from operator-specific components."""
+    workers = max(1, config.n_workers)
+    sample_fraction = min(1.0, max(1e-9, sample_fraction))
+    stages, node_stages = _execution_stage_nodes(plan)
+    stage_components: list[dict[str, list[int]]] = [{} for _ in stages]
+    profile_cache: dict[tuple[int, tuple[str, ...] | None], tuple[int, int, list[tuple]]] = {}
+
+    def profile(node: PlanNode, keys: list[str] | None = None):
+        cache_key = (id(node), tuple(keys) if keys is not None else None)
+        if cache_key not in profile_cache:
+            profile_cache[cache_key] = _sample_plan_stats(executor, node, keys)
+        return profile_cache[cache_key]
+
+    def add(stage_id: int, name: str, values: tuple[float, float, float]) -> None:
+        amounts = stage_components[stage_id].setdefault(name, [0, 0, 0])
+        for index, value in enumerate(values):
+            amounts[index] += max(0, math.ceil(value))
+
+    low_bpr, point_bpr, high_bpr = bytes_per_row
+    sample_groupbys = [node for node in _iter_nodes(plan) if isinstance(node, GroupByAggregate)]
+    full_groupbys = [node for node in _iter_nodes(full_plan) if isinstance(node, GroupByAggregate)]
+    full_groupby_for_sample = {
+        id(sample_node): full_node for sample_node, full_node in zip(sample_groupbys, full_groupbys)
+    }
+    full_ndv_cache: dict[tuple[int, tuple[str, ...]], int] = {}
+
+    def full_ndv(sample_node: GroupByAggregate) -> int:
+        full_node = full_groupby_for_sample[id(sample_node)]
+        cache_key = (id(full_node.children[0]), tuple(sample_node.keys))
+        if cache_key not in full_ndv_cache:
+            full_ndv_cache[cache_key] = _full_plan_ndv(
+                executor, full_node.children[0], sample_node.keys
+            )
+        return full_ndv_cache[cache_key]
+
+    aggregate_joins: set[int] = set()
+
+    def find_aggregate_joins(node: PlanNode, under_aggregate: bool = False) -> None:
+        under_aggregate = under_aggregate or isinstance(node, GroupByAggregate)
+        if under_aggregate and isinstance(node, Join):
+            aggregate_joins.add(id(node))
+        for child in node.children:
+            find_aggregate_joins(child, under_aggregate)
+
+    find_aggregate_joins(plan)
+    task_budget = (
+        config.memory_budget_bytes // workers if config.memory_budget_bytes is not None else None
+    )
+    for stage_id, nodes in enumerate(stages):
+        terminal_rows, _terminal_bytes, _terminal_keys = profile(nodes[-1])
+        terminal_fraction = _plan_sample_fraction(nodes[-1], source_info, sample_fraction)
+        estimated_rows = math.ceil(terminal_rows / terminal_fraction)
+        scan_tasks = _scan_task_count(nodes[-1], source_info, config)
+        task_count = max(scan_tasks, 1)
+        rows_per_partition = max(1, math.ceil(estimated_rows / task_count))
+        concurrency = min(workers, task_count)
+
+        if any(
+            isinstance(node, (ScanCSV, Filter, Project, MapRows, WithColumn, Limit))
+            for node in nodes
+        ):
+            chunk_rows = min(config.chunk_size, rows_per_partition)
+            add(
+                stage_id,
+                "pipeline working set",
+                (
+                    chunk_rows * low_bpr * 2 * concurrency,
+                    chunk_rows * point_bpr * 2 * concurrency,
+                    chunk_rows * high_bpr * 2 * concurrency,
+                ),
+            )
+            for node in nodes:
+                if isinstance(node, (MapRows, WithColumn)):
+                    columns = (
+                        schema_of(
+                            node.children[0],
+                            lambda scan: read_header(scan.path, scan.delimiter)[0],
+                        )
+                        or []
+                    )
+                    row_container_bytes = sys.getsizeof(dict.fromkeys(columns)) + 8
+                    add(
+                        stage_id,
+                        "UDF row materialization",
+                        (
+                            chunk_rows * row_container_bytes * concurrency * 0.75,
+                            chunk_rows * row_container_bytes * concurrency,
+                            chunk_rows * row_container_bytes * concurrency * 1.5,
+                        ),
+                    )
+
+        for node in nodes:
+            if isinstance(node, GroupByAggregate):
+                child_rows, _child_bytes, key_values = profile(node.children[0], node.keys)
+                child_fraction = _plan_sample_fraction(
+                    node.children[0], source_info, sample_fraction
+                )
+                full_child_rows = max(1, math.ceil(child_rows / child_fraction))
+                if stats:
+                    ndv_point = full_ndv(node)
+                    ndv = (ndv_point, float(ndv_point), ndv_point)
+                else:
+                    ndv_low, _ndv_point, ndv_high = gee_ndv(key_values, full_child_rows)
+                    ndv = (ndv_low, float(ndv_high), ndv_high)
+                input_tasks = _scan_task_count(node.children[0], source_info, config)
+                map_tasks = min(workers, input_tasks)
+                rows_per_map = max(1, math.ceil(full_child_rows / input_tasks))
+                reducers = max(
+                    1,
+                    node.num_partitions
+                    or (config.initial_buckets if config.adaptive else config.num_partitions),
+                )
+                entry_bytes = (
+                    _ENTRY_BASE + _ENTRY_PER_KEY * len(node.keys) + _ENTRY_PER_AGG * len(node.specs)
+                )
+                state_values = []
+                shuffle_values = []
+                for cardinality in ndv:
+                    map_state = min(cardinality, rows_per_map) * entry_bytes * map_tasks
+                    reduce_state = (
+                        math.ceil(cardinality / reducers) * entry_bytes * min(workers, reducers)
+                    )
+                    state_values.append(max(map_state, reduce_state))
+                    bucket_bytes = math.ceil(full_child_rows / reducers) * point_bpr
+                    if task_budget is not None:
+                        bucket_bytes = min(task_budget, bucket_bytes)
+                    shuffle_values.append(bucket_bytes * min(workers, reducers))
+                add(stage_id, "aggregation state", tuple(state_values))
+                add(stage_id, "shuffle buffers", tuple(shuffle_values))
+
+            elif isinstance(node, Join):
+                left_rows, left_bytes, _ = profile(node.children[0])
+                right_rows, right_bytes, _ = profile(node.children[1])
+                join_rows, join_bytes, _ = profile(node)
+                left_fraction = _plan_sample_fraction(
+                    node.children[0], source_info, sample_fraction
+                )
+                right_fraction = _plan_sample_fraction(
+                    node.children[1], source_info, sample_fraction
+                )
+                left_full = math.ceil(left_rows / left_fraction)
+                right_full = math.ceil(right_rows / right_fraction)
+                left_bpr = left_bytes / max(1, left_rows)
+                right_bpr = right_bytes / max(1, right_rows)
+                if node.how == "left":
+                    build_rows, build_bpr = right_full, right_bpr
+                    build_fraction = right_fraction
+                    probe_rows, probe_sample_rows = left_full, left_rows
+                    build_sample_bytes = right_bytes
+                elif node.how == "inner" and left_bytes < right_bytes:
+                    build_rows, build_bpr = left_full, left_bpr
+                    build_fraction = left_fraction
+                    probe_rows, probe_sample_rows = right_full, right_rows
+                    build_sample_bytes = left_bytes
+                else:
+                    build_rows, build_bpr = right_full, right_bpr
+                    build_fraction = right_fraction
+                    probe_rows, probe_sample_rows = left_full, left_rows
+                    build_sample_bytes = right_bytes
+                build_total_bytes = build_rows * build_bpr
+                broadcast = (
+                    config.adaptive
+                    and node.how in ("inner", "left")
+                    and config.broadcast_threshold_bytes > 0
+                    and build_sample_bytes / build_fraction <= config.broadcast_threshold_bytes
+                )
+                reducers = max(
+                    1,
+                    node.num_partitions
+                    or (config.initial_buckets if config.adaptive else config.num_partitions),
+                )
+                if broadcast:
+                    build_multiplier = workers
+                else:
+                    build_multiplier = min(workers, reducers) / reducers
+                hash_factor = 2.0
+                build_component = build_total_bytes * hash_factor * build_multiplier
+
+                fanout = join_rows / max(1, probe_sample_rows)
+                joined_bpr = join_bytes / max(1, join_rows)
+                output_fraction = left_fraction * right_fraction
+                projected_output_rows = max(
+                    join_rows / max(1e-9, output_fraction), probe_rows * fanout
+                )
+                output_per_partition = math.ceil(projected_output_rows / reducers)
+                output_chunk_rows = min(
+                    output_per_partition,
+                    math.ceil(config.chunk_size * max(1.0, fanout)),
+                )
+                output_component = output_chunk_rows * joined_bpr * min(workers, reducers)
+                add(
+                    stage_id,
+                    "join build hash table",
+                    (
+                        build_component * 0.75,
+                        build_component,
+                        build_component * 1.5,
+                    ),
+                )
+                add(
+                    stage_id,
+                    "join probe output",
+                    (
+                        output_component * 0.75,
+                        output_component,
+                        output_component * 1.5,
+                    ),
+                )
+                if id(node) in aggregate_joins:
+                    intermediate_bytes = projected_output_rows * joined_bpr
+                    add(
+                        stage_id,
+                        "join-to-aggregate buffers",
+                        (
+                            intermediate_bytes * 0.2,
+                            intermediate_bytes * 0.4,
+                            intermediate_bytes * 0.75,
+                        ),
+                    )
+                if not broadcast:
+                    shuffle = (
+                        min(task_budget, build_total_bytes / reducers)
+                        if task_budget is not None
+                        else build_total_bytes / reducers
+                    )
+                    add(
+                        stage_id,
+                        "shuffle buffers",
+                        (
+                            shuffle * min(workers, reducers) * 0.75,
+                            shuffle * min(workers, reducers),
+                            shuffle * min(workers, reducers) * 1.5,
+                        ),
+                    )
+
+            elif isinstance(node, (Sort, TopN, Distinct, Repartition)):
+                input_rows, input_bytes, _ = profile(node.children[0])
+                input_fraction = _plan_sample_fraction(
+                    node.children[0], source_info, sample_fraction
+                )
+                full_rows = max(1, math.ceil(input_rows / input_fraction))
+                input_bpr = input_bytes / max(1, input_rows)
+                reducers = max(
+                    1,
+                    getattr(node, "num_partitions", None)
+                    or (config.initial_buckets if config.adaptive else config.num_partitions),
+                )
+                rows_per_task = max(1, math.ceil(full_rows / reducers))
+                active_tasks = min(workers, reducers)
+                if isinstance(node, Sort):
+                    amount = rows_per_task * input_bpr * active_tasks
+                    component = "sort buffers"
+                elif isinstance(node, TopN):
+                    amount = min(node.n, rows_per_task) * input_bpr * active_tasks
+                    component = "top-n buffers"
+                elif isinstance(node, Distinct):
+                    amount = rows_per_task * (input_bpr + 64) * active_tasks
+                    retained_input = full_rows * input_bpr * 0.05
+                    add(
+                        stage_id,
+                        "distinct input buffers",
+                        (
+                            retained_input * 0.5,
+                            retained_input,
+                            retained_input * 3.0,
+                        ),
+                    )
+                    component = "distinct state"
+                else:
+                    amount = rows_per_task * input_bpr * active_tasks
+                    component = "shuffle buffers"
+                if task_budget is not None:
+                    amount = min(amount, task_budget * active_tasks)
+                add(stage_id, component, (amount * 0.75, amount, amount * 1.5))
+
+    root_rows, root_bytes, _root_keys = profile(plan)
+    root_fraction = _plan_sample_fraction(plan, source_info, sample_fraction)
+    if isinstance(plan, GroupByAggregate):
+        child_rows, _child_bytes, key_values = profile(plan.children[0], plan.keys)
+        child_fraction = _plan_sample_fraction(plan.children[0], source_info, sample_fraction)
+        if stats:
+            ndv_point = full_ndv(plan)
+        else:
+            _ndv_low, _ndv_point, ndv_point = gee_ndv(
+                key_values, max(1, math.ceil(child_rows / child_fraction))
+            )
+        collected_rows = max(root_rows, math.ceil(ndv_point))
+    elif isinstance(plan, TopN):
+        collected_rows = min(plan.n, math.ceil(root_rows / root_fraction))
+    else:
+        collected_rows = math.ceil(root_rows / root_fraction)
+    root_schema = schema_of(plan, lambda scan: read_header(scan.path, scan.delimiter)[0])
+    if root_schema is None:
+        root_scan = next(
+            (node for node in _iter_nodes(plan) if isinstance(node, ScanCSV)),
+            None,
+        )
+        root_schema = read_header(root_scan.path, root_scan.delimiter)[0] if root_scan else []
+    row_dict_bytes = sys.getsizeof(dict.fromkeys(root_schema)) + 8
+    result_row_bytes = max(row_dict_bytes, root_bytes / max(1, root_rows))
+    collected_bytes = collected_rows * result_row_bytes
+    collection_stage = {
+        "collected rows": [
+            math.ceil(collected_bytes * 0.75),
+            math.ceil(collected_bytes),
+            math.ceil(collected_bytes * 3.5),
+        ]
+    }
+    stage_components.append(collection_stage)
+
+    stage_totals = [
+        tuple(sum(values[index] for values in components.values()) for index in range(3))
+        for components in stage_components
+    ]
+    peak_stage = max(range(len(stage_totals)), key=lambda index: stage_totals[index])
+    low_peak, point_peak, high_peak = stage_totals[peak_stage]
+    low_peak = math.floor(low_peak * 0.75)
+    high_peak = max(high_peak, math.ceil(point_peak * 1.5))
+    breakdown = {name: values[1] for name, values in stage_components[peak_stage].items()}
+    dominant = max(breakdown, key=breakdown.get) if breakdown else "pipeline working set"
+    return (
+        (max(1, low_peak), max(1, point_peak), max(1, high_peak)),
+        breakdown,
+        dominant,
+    )
+
+
+def _warmup_executor(executor: Executor, sample_dir: str) -> None:
+    path = os.path.join(sample_dir, "warmup.csv")
+    with open(path, "w", newline="", encoding="utf-8") as target:
+        writer = csv.writer(target)
+        writer.writerow(["value"])
+        writer.writerows((index,) for index in range(10))
+    parts = executor.eval(ScanCSV(path, chunk_size=10))
     for part in parts:
-        for chunk in part.iter_chunks():
-            deep_bytes += _deep_size(chunk.columns, seen)
-            pickle_bytes += len(pickle.dumps(chunk, protocol=pickle.HIGHEST_PROTOCOL))
-    return deep_bytes, pickle_bytes
+        part.remove_files()
 
 
-def run_sample_preflight(plan: PlanNode, config: PyFlowConfig,
-                         sample_fraction: float = 0.01) -> PreflightReport:
-    """Run a bounded, deterministic CSV sample through a local executor."""
-    if (isinstance(sample_fraction, bool)
-            or not isinstance(sample_fraction, (int, float))):
+def _build_sample_plan(plan: PlanNode, paths: dict, sample_index: int) -> PlanNode:
+    sampled_plan = copy.deepcopy(plan)
+    sample_path_field = "sample_path" if sample_index == 1 else "larger_path"
+    for node in _iter_nodes(sampled_plan):
+        if isinstance(node, ScanCSV):
+            key = (os.path.abspath(node.path), node.delimiter, node.multiline)
+            node.path = paths[key][sample_path_field]
+    return sampled_plan
+
+
+def run_sample_preflight(
+    plan: PlanNode, config: PyFlowConfig, sample_fraction: float = 0.01, stats: bool = False
+) -> PreflightReport:
+    """Run nested deterministic CSV samples and estimate concurrent stage working sets."""
+    if isinstance(sample_fraction, bool) or not isinstance(sample_fraction, (int, float)):
         raise TypeError("sample_fraction must be a number between 0.0 and 1.0")
-    if (not math.isfinite(sample_fraction)
-            or not 0.0 < sample_fraction <= 1.0):
+    if not math.isfinite(sample_fraction) or not 0.0 < sample_fraction <= 1.0:
         raise ValueError("sample_fraction must be greater than 0.0 and at most 1.0")
+    if not isinstance(stats, bool):
+        raise TypeError("stats must be a bool")
 
     report = analyze_plan_static(plan, config)
     optimized = optimize(plan)
     scans = [node for node in _iter_nodes(optimized) if isinstance(node, ScanCSV)]
     if not scans:
-        report.warnings.append(
-            "Sample sizing requires a CSV scan source; no sample was executed."
-        )
-        report.completion_confidence = max(
-            0.0, round(report.completion_confidence - 0.08, 2)
-        )
+        report.warnings.append("Sample sizing requires a CSV scan source; no sample was executed.")
+        report.completion_confidence = max(0.0, round(report.completion_confidence - 0.08, 2))
         return report
 
-    source_info: dict[tuple[str, str, bool | None], tuple[str, int, int, int, int]] = {}
+    source_row_counts: dict[tuple[str, str, bool | None], int] = {}
+
+    def scan_rows(scan: ScanCSV) -> int:
+        key = (os.path.abspath(scan.path), scan.delimiter, scan.multiline)
+        if key not in source_row_counts:
+            source_row_counts[key] = _csv_data_rows(scan.path, scan.delimiter)
+        return source_row_counts[key]
+
+    include_all_paths: set[str] = set()
+    for node in _iter_nodes(optimized):
+        if not isinstance(node, Join):
+            continue
+        left_scans = [scan for scan in _iter_nodes(node.children[0]) if isinstance(scan, ScanCSV)]
+        right_scans = [scan for scan in _iter_nodes(node.children[1]) if isinstance(scan, ScanCSV)]
+        left_rows = sum(scan_rows(scan) for scan in left_scans)
+        right_rows = sum(scan_rows(scan) for scan in right_scans)
+        if node.how == "left":
+            build_scans, build_rows = right_scans, right_rows
+        elif node.how == "right":
+            build_scans, build_rows = left_scans, left_rows
+        elif node.how == "outer":
+            if left_rows <= right_rows:
+                build_scans, build_rows = left_scans, left_rows
+            else:
+                build_scans, build_rows = right_scans, right_rows
+        elif left_rows <= right_rows:
+            build_scans, build_rows = left_scans, left_rows
+        else:
+            build_scans, build_rows = right_scans, right_rows
+        probe_rows = left_rows if build_scans is right_scans else right_rows
+        if build_rows <= 10_000 and build_rows * 4 < probe_rows:
+            include_all_paths.update(os.path.abspath(scan.path) for scan in build_scans)
+
     with tempfile.TemporaryDirectory(prefix="pyflow-preflight-") as sample_dir:
-        sampled_paths: dict[tuple[str, str, bool | None], str] = {}
-        total_rows = total_bytes = sample_rows_in = 0
-        input_deep_bytes = input_pickle_bytes = 0
+        source_info: dict[tuple[str, str, bool | None], dict] = {}
+        sample_paths = {}
+        total_rows = total_bytes = sample_rows_in = larger_rows_in = 0
         for scan in scans:
             key = (os.path.abspath(scan.path), scan.delimiter, scan.multiline)
             if key not in source_info:
-                rows = _csv_data_rows(scan.path, scan.delimiter)
+                rows = scan_rows(scan)
                 source_bytes = os.path.getsize(scan.path)
-                sample_path = os.path.join(sample_dir, f"source-{len(source_info)}.csv")
-                sampled_rows, deep_bytes, pickle_bytes = _sample_csv(
-                    scan.path, scan.delimiter, sample_path, rows, sample_fraction
+                index = len(source_info)
+                sample_path = os.path.join(sample_dir, f"sample-{index}.csv")
+                larger_path = os.path.join(sample_dir, f"sample-large-{index}.csv")
+                small_count, large_count = _sample_csv_pair(
+                    scan.path,
+                    scan.delimiter,
+                    sample_path,
+                    larger_path,
+                    rows,
+                    sample_fraction,
+                    include_all=os.path.abspath(scan.path) in include_all_paths,
                 )
-                source_info[key] = (
-                    sample_path, rows, source_bytes, sampled_rows, deep_bytes
-                )
-                input_deep_bytes += deep_bytes
-                input_pickle_bytes += pickle_bytes
-            sample_path, rows, source_bytes, sampled_rows, _deep_bytes = source_info[key]
-            sampled_paths[key] = sample_path
-            total_rows += rows
-            total_bytes += source_bytes
-            sample_rows_in += sampled_rows
+                source_info[key] = {
+                    "rows": rows,
+                    "bytes": source_bytes,
+                    "sample_rows": small_count,
+                    "larger_rows": large_count,
+                    "sample_fraction": small_count / max(1, rows),
+                    "larger_fraction": large_count / max(1, rows),
+                    "sample_path": os.path.abspath(sample_path),
+                    "larger_path": os.path.abspath(larger_path),
+                    "sample_paths": (os.path.abspath(sample_path), os.path.abspath(larger_path)),
+                }
+                sample_paths[key] = {
+                    "sample_path": sample_path,
+                    "larger_path": larger_path,
+                }
+            info = source_info[key]
+            total_rows += info["rows"]
+            total_bytes += info["bytes"]
+            sample_rows_in += info["sample_rows"]
+            larger_rows_in += info["larger_rows"]
 
-        sample_plan = copy.deepcopy(optimized)
-        for node in _iter_nodes(sample_plan):
-            if isinstance(node, ScanCSV):
-                key = (os.path.abspath(node.path), node.delimiter, node.multiline)
-                node.path = sampled_paths[key]
-
+        sample_plan = _build_sample_plan(optimized, sample_paths, 1)
+        larger_plan = _build_sample_plan(optimized, sample_paths, 2)
         sample_config = config.copy(
             n_workers=1,
             use_processes=False,
             telemetry_path=None,
             shuffle_dir=sample_dir,
         )
-        parts = []
-        tracing_started = not tracemalloc.is_tracing()
-        if tracing_started:
-            tracemalloc.start()
-        traced_peak = 0
-        try:
-            with Executor(config=sample_config) as executor:
-                parts = executor.eval(sample_plan)
-                rows_out = sum(part.nrows for part in parts)
-                output_deep_bytes, output_pickle_bytes = _output_footprint(parts)
-                if tracing_started:
-                    _current, traced_peak = tracemalloc.get_traced_memory()
-        finally:
-            for part in parts:
-                part.remove_files()
-            if tracing_started:
-                tracemalloc.stop()
+        with Executor(config=sample_config) as executor:
+            _warmup_executor(executor, sample_dir)
+            peak_small, rows_out, _small_output_bytes = _measure_sample(executor, sample_plan)
+            peak_large, rows_out_large, _large_output_bytes = _measure_sample(executor, larger_plan)
+            sample_fraction_large = min(1.0, larger_rows_in / total_rows) if total_rows else 1.0
+            row_delta = larger_rows_in - sample_rows_in
+            if larger_rows_in < 500 or row_delta <= 0 or peak_large <= peak_small:
+                bytes_per_row = peak_large / max(1, larger_rows_in)
+                low_bpr = max(1.0, bytes_per_row / 3.0)
+                high_bpr = max(low_bpr, bytes_per_row * 3.0)
+                report.warnings.append(
+                    "The nested sample was too small or its measured peak did not increase; "
+                    "using a conservative per-row fallback with low confidence."
+                )
+                confidence_penalty = 0.18
+            else:
+                bytes_per_row = (peak_large - peak_small) / row_delta
+                low_bpr = max(1.0, bytes_per_row * 0.5)
+                high_bpr = max(low_bpr, bytes_per_row * 2.0)
+                confidence_penalty = 0.0
 
-        sample_peak_bytes = max(
-            1, traced_peak, input_deep_bytes, input_pickle_bytes,
-            output_deep_bytes, output_pickle_bytes,
-        )
-        effective_fraction = (
-            min(1.0, sample_rows_in / total_rows) if total_rows else 1.0
-        )
-        projected_peak = math.ceil(sample_peak_bytes / effective_fraction)
+            if not any(isinstance(node, (MapRows, WithColumn)) for node in _iter_nodes(optimized)):
+                csv_bytes_per_row = max(
+                    (info["bytes"] / info["rows"] for info in source_info.values() if info["rows"]),
+                    default=0.0,
+                )
+                bytes_per_row = max(512.0, csv_bytes_per_row)
+                low_bpr = bytes_per_row * 0.5
+                high_bpr = bytes_per_row * 2.0
+
+            model_range, component_breakdown, dominant = _model_components(
+                executor,
+                larger_plan,
+                optimized,
+                config,
+                source_info,
+                total_rows,
+                sample_fraction_large,
+                (low_bpr, bytes_per_row, high_bpr),
+                stats=stats,
+            )
+
         workers = max(1, config.n_workers)
-        projected_per_worker = projected_peak / workers
-        task_budget = (
-            config.memory_budget_bytes // workers
-            if config.memory_budget_bytes is not None else None
+        estimated_peak = max(
+            model_range[0],
+            min(model_range[2], math.ceil(math.sqrt(model_range[0] * model_range[2]))),
         )
-
         report.total_source_rows = total_rows
         report.total_source_bytes = total_bytes
         report.sample_rows_in = sample_rows_in
         report.sample_rows_out = rows_out
-        report.effective_sample_fraction = effective_fraction
+        report.effective_sample_fraction = (
+            min(1.0, sample_rows_in / total_rows) if total_rows else 1.0
+        )
         report.sample_fanout_ratio = rows_out / max(1, sample_rows_in)
-        report.estimated_peak_bytes = projected_peak
-        report.task_budget_bytes = task_budget
+        report.estimated_peak_bytes = estimated_peak
+        report.estimated_peak_range = (model_range[0], model_range[2])
+        report.dominant_component = dominant
+        report.component_breakdown = component_breakdown
+        report.model_version = _MODEL_VERSION
         report.num_workers = workers
+        report.task_budget_bytes = (
+            config.memory_budget_bytes // workers
+            if config.memory_budget_bytes is not None
+            else None
+        )
 
+        if config.use_processes:
+            report.worker_baseline_bytes, measured = _idle_worker_baseline()
+            report.estimated_rss_bytes = estimated_peak + report.worker_baseline_bytes * workers
+            if not measured:
+                report.warnings.append(
+                    "Worker RSS could not be measured; using the documented 30 MB "
+                    "per-worker baseline."
+                )
+
+        task_budget = report.task_budget_bytes
+        low_per_worker = model_range[0] / workers
+        high_per_worker = model_range[2] / workers
         if task_budget is None:
             report.sizing_verdict = "STATIC_ONLY"
             report.warnings.append(
-                f"Sampled {sample_rows_in:,} of {total_rows:,} source rows and projected "
-                f"peak memory at {_format_bytes(projected_peak)}, but memory_budget_bytes "
-                "is unset so sizing cannot be classified."
+                f"Estimated peak is {_format_bytes(estimated_peak)} "
+                f"({_format_bytes(model_range[0])} - {_format_bytes(model_range[2])}); "
+                "memory_budget_bytes is unset so sizing cannot be classified."
             )
-        elif projected_per_worker > 0.85 * task_budget:
+        elif low_per_worker > 0.85 * task_budget:
             report.sizing_verdict = "TOO_SMALL"
-            recommended = math.ceil(projected_per_worker / 0.85 * workers)
+            recommended = math.ceil(model_range[0] / 0.85)
             report.warnings.append(
-                f"Projected per-worker peak {_format_bytes(math.ceil(projected_per_worker))} "
-                f"exceeds 85% of the {_format_bytes(task_budget)} task budget; increase "
-                f"memory_budget_bytes to about {_format_bytes(recommended)} or reduce "
-                "the sampled workload."
+                f"Even the low estimate exceeds 85% of the per-worker budget; increase "
+                f"memory_budget_bytes to at least {_format_bytes(recommended)} or reduce "
+                "the workload."
             )
-        elif projected_per_worker < 0.10 * task_budget and workers > 2:
-            report.sizing_verdict = "OVER_PROVISIONED"
-            report.warnings.append(
-                f"Projected per-worker peak {_format_bytes(math.ceil(projected_per_worker))} "
-                f"is below 10% of the {_format_bytes(task_budget)} task budget; consider "
-                "reducing n_workers for this workload."
-            )
+        elif high_per_worker <= 0.85 * task_budget:
+            if high_per_worker < 0.10 * task_budget and workers > 2:
+                report.sizing_verdict = "OVER_PROVISIONED"
+                report.warnings.append(
+                    "The high estimate is below 10% of the per-worker budget; consider "
+                    "reducing n_workers."
+                )
+            else:
+                report.sizing_verdict = "OPTIMAL"
+                report.warnings.append(
+                    "The high estimate fits within 85% of the per-worker memory budget."
+                )
         else:
-            report.sizing_verdict = "OPTIMAL"
+            report.sizing_verdict = "UNCERTAIN"
             report.warnings.append(
-                f"Projected per-worker peak {_format_bytes(math.ceil(projected_per_worker))} "
-                "fits the configured task budget; the current sizing is reasonable."
+                f"The estimated range {_format_bytes(model_range[0])} - "
+                f"{_format_bytes(model_range[2])} straddles the per-worker budget; "
+                "increase the budget or run an explicit stats pass."
             )
 
         confidence_delta = {
             "TOO_SMALL": -0.15,
             "OVER_PROVISIONED": -0.05,
             "OPTIMAL": 0.05,
+            "UNCERTAIN": -0.10,
             "STATIC_ONLY": -0.02,
         }[report.sizing_verdict]
         report.completion_confidence = round(
-            max(0.0, min(1.0, report.completion_confidence + confidence_delta)), 2
+            max(
+                0.0,
+                min(
+                    1.0,
+                    _completion_confidence(report.stages, report.warnings, report.udf_issues)
+                    + confidence_delta
+                    - confidence_penalty,
+                ),
+            ),
+            2,
         )
+        if rows_out_large < rows_out and total_rows:
+            report.warnings.append(
+                "The larger nested sample returned fewer rows than the smaller sample; "
+                "the workload may be data-dependent."
+            )
     return report
+
+
+def _validate_auto_config_inputs(
+    available_ram_gb: float, n_workers: int | None, sample_fraction: float
+) -> None:
+    if (
+        isinstance(available_ram_gb, bool)
+        or not isinstance(available_ram_gb, (int, float))
+        or not math.isfinite(available_ram_gb)
+        or available_ram_gb <= 0
+    ):
+        raise ValueError("available_ram_gb must be a finite positive number")
+    if n_workers is not None and (
+        isinstance(n_workers, bool) or not isinstance(n_workers, int) or n_workers < 1
+    ):
+        raise ValueError("n_workers must be a positive integer or None")
+    if (
+        isinstance(sample_fraction, bool)
+        or not isinstance(sample_fraction, (int, float))
+        or not math.isfinite(sample_fraction)
+        or not 0.0 < sample_fraction <= 1.0
+    ):
+        raise ValueError("sample_fraction must be greater than 0.0 and at most 1.0")
+
+
+def _smallest_join_side_bytes(plan: PlanNode) -> int | None:
+    smallest = None
+    for node in _iter_nodes(plan):
+        if not isinstance(node, Join):
+            continue
+        for child in node.children:
+            source_bytes = sum(
+                os.path.getsize(scan.path)
+                for scan in _iter_nodes(child)
+                if isinstance(scan, ScanCSV) and os.path.exists(scan.path)
+            )
+            if source_bytes:
+                smallest = source_bytes if smallest is None else min(smallest, source_bytes)
+    return smallest
+
+
+def _auto_config_with_report(
+    plan: PlanNode,
+    available_ram_gb: float = 4.0,
+    n_workers: int | None = None,
+    sample_fraction: float = 0.02,
+    config: PyFlowConfig | None = None,
+) -> tuple[PyFlowConfig, PreflightReport]:
+    _validate_auto_config_inputs(available_ram_gb, n_workers, sample_fraction)
+    base_config = config or PyFlowConfig()
+    probe_config = base_config.copy(
+        n_workers=1,
+        use_processes=False,
+        memory_budget_bytes=None,
+        telemetry_path=None,
+    )
+    report = run_sample_preflight(plan, probe_config, sample_fraction)
+    estimated_high = (
+        report.estimated_peak_range[1]
+        if report.estimated_peak_range is not None
+        else report.estimated_peak_bytes
+    )
+    projected_peak = max(1, estimated_high or report.total_source_bytes or 1)
+
+    workers = n_workers if n_workers is not None else max(1, os.cpu_count() or 1)
+    available_bytes = int(available_ram_gb * (1 << 30))
+    budget_cap = max(1, int(available_bytes * 0.75))
+    safe_budget = math.ceil(projected_peak * 1.5)
+    total_budget = min(safe_budget, budget_cap)
+    workers = min(workers, total_budget)
+
+    rows = report.total_source_rows or 1
+    chunk_size = max(1, min(base_config.chunk_size, math.ceil(rows / (workers * 4))))
+    small_side_bytes = _smallest_join_side_bytes(plan)
+    broadcast_threshold = base_config.broadcast_threshold_bytes
+    if small_side_bytes is not None:
+        broadcast_threshold = min(8 << 20, max(1 << 20, small_side_bytes * 2))
+
+    recommended = base_config.copy(
+        n_workers=workers,
+        memory_budget_bytes=total_budget,
+        broadcast_threshold_bytes=broadcast_threshold,
+        chunk_size=chunk_size,
+    )
+    report.recommended_config = recommended
+    report.warnings = [
+        warning
+        for warning in report.warnings
+        if "memory_budget_bytes is unset so sizing cannot be classified." not in warning
+    ]
+    report.num_workers = workers
+    report.task_budget_bytes = total_budget // workers
+    projected_per_worker = projected_peak / workers
+    if projected_per_worker > 0.85 * report.task_budget_bytes:
+        report.sizing_verdict = "TOO_SMALL"
+        report.warnings.append(
+            "The available RAM cap prevents the recommended memory budget from providing "
+            "enough headroom; increase available_ram_gb or reduce the workload."
+        )
+        sizing_delta = -0.15
+    elif projected_per_worker < 0.10 * report.task_budget_bytes and workers > 2:
+        report.sizing_verdict = "OVER_PROVISIONED"
+        report.warnings.append(
+            "The recommended per-worker budget is much larger than the projected workload; "
+            "consider reducing n_workers."
+        )
+        sizing_delta = -0.05
+    else:
+        report.sizing_verdict = "OPTIMAL"
+        report.warnings.append(
+            "The recommended memory budget provides approximately 1.5x headroom over "
+            "projected peak memory."
+        )
+        sizing_delta = 0.05
+    report.completion_confidence = round(
+        max(
+            0.0,
+            min(
+                1.0,
+                _completion_confidence(report.stages, report.warnings, report.udf_issues)
+                + sizing_delta,
+            ),
+        ),
+        2,
+    )
+    return recommended, report
+
+
+def auto_config(
+    plan: PlanNode,
+    available_ram_gb: float = 4.0,
+    n_workers: int | None = None,
+    sample_fraction: float = 0.02,
+    config: PyFlowConfig | None = None,
+) -> PyFlowConfig:
+    """Recommend a configuration from a bounded sample of the optimized plan."""
+    recommended, _report = _auto_config_with_report(
+        plan,
+        available_ram_gb=available_ram_gb,
+        n_workers=n_workers,
+        sample_fraction=sample_fraction,
+        config=config,
+    )
+    return recommended
