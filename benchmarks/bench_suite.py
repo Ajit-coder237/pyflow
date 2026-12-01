@@ -42,6 +42,11 @@ def stage(rec, kind):
     return next((s for s in rec.get("stages", []) if s["kind"] == kind), {})
 
 
+def assert_equal_results(left, right, context):
+    if left.get("result_signature") != right.get("result_signature"):
+        raise AssertionError(f"PyFlow benchmark plans returned different rows: {context}")
+
+
 def table(headers, rows):
     out = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
     out += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
@@ -208,6 +213,7 @@ def e7_v3_mechanisms(data, reps, results):
     print("\n## E7  v0.3 Mechanisms: Broadcast Join, Predicate Pushdown, Top-N Fusion\n")
     rows = []
     # 1. Broadcast join vs shuffle join
+    join_results = []
     for name, thresh in (("shuffle join (broadcast=0)", 0), ("broadcast join (8 MB)", 8 << 20)):
         r = run_case(
             "pyflow",
@@ -217,8 +223,11 @@ def e7_v3_mechanisms(data, reps, results):
             reps,
         )
         results.append(r)
+        join_results.append(r)
         rows.append(["join_groupby", name, f"{r['seconds']:.2f}s", f"{r['peak_rss_mb']:.0f} MB"])
+    assert_equal_results(*join_results, "shuffle join vs broadcast join")
     # 2. Predicate pushdown
+    pushdown_results = []
     for name, pd_on in (("pushdown off", False), ("pushdown on", True)):
         r = run_case(
             "pyflow",
@@ -233,12 +242,17 @@ def e7_v3_mechanisms(data, reps, results):
             reps,
         )
         results.append(r)
+        pushdown_results.append(r)
         rows.append(["join_filter", name, f"{r['seconds']:.2f}s", f"{r['peak_rss_mb']:.0f} MB"])
+    assert_equal_results(*pushdown_results, "predicate pushdown off vs on")
     # 3. Full external sort vs Top-N bounded heap
+    sort_results = []
     for name, case in (("full sort", "sort_full"), ("Top-N bounded heap (limit 20)", "sort_topn")):
         r = run_case("pyflow", case, data, dict(use_processes=True, n_workers=4), reps)
         results.append(r)
+        sort_results.append(r)
         rows.append(["sort vs topn", name, f"{r['seconds']:.2f}s", f"{r['peak_rss_mb']:.0f} MB"])
+    assert_equal_results(*sort_results, "full sort limit vs Top-N")
     print(table(["experiment", "mode", "time", "peak RSS"], rows))
 
 

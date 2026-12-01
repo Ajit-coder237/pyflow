@@ -5,6 +5,7 @@ Peak memory = max over time of the summed RSS of this process and all its childr
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -52,11 +53,24 @@ def _pf(engine_kw):
     return DataFrame, Executor(config=PyFlowConfig(**engine_kw))
 
 
+def _result_signature(result):
+    if isinstance(result, list):
+        rows = sorted(
+            json.dumps(row, sort_keys=True, separators=(",", ":"), default=str) for row in result
+        )
+        payload = json.dumps(rows, separators=(",", ":"))
+    else:
+        payload = json.dumps(result, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def run(args):
     d, kw = args.data, json.loads(args.cfg or "{}")
     case, eng_name = args.case, args.engine
     extra = {}
     if eng_name == "pyflow":
+        if case == "sort_full":
+            kw["predicate_pushdown"] = False
         DataFrame, eng = _pf(kw)
         emp, dept = DataFrame.read_csv(f"{d}/employees.csv"), DataFrame.read_csv(f"{d}/dept.csv")
         skew_l, skew_r = (
@@ -90,11 +104,14 @@ def run(args):
                 dept.groupby("department").agg(n=("*", "count")).count(engine=eng)
             ),
             "sort_full": lambda: (
-                emp.select("id", "salary").sort("salary", ascending=False).count(engine=eng)
+                emp.select("id", "salary")
+                .sort(["salary", "id"], ascending=[False, True])
+                .limit(20)
+                .collect(engine=eng)
             ),
             "sort_topn": lambda: (
                 emp.select("id", "salary")
-                .sort("salary", ascending=False)
+                .sort(["salary", "id"], ascending=[False, True])
                 .limit(20)
                 .collect(engine=eng)
             ),
@@ -102,8 +119,9 @@ def run(args):
         fn = queries[case]
         with PeakRSS() as m:
             t0 = time.perf_counter()
-            fn()
+            result = fn()
             dt = time.perf_counter() - t0
+        extra["result_signature"] = _result_signature(result)
         st = eng.stats
         extra["stages"] = [
             {
@@ -120,23 +138,26 @@ def run(args):
         with PeakRSS() as m:
             t0 = time.perf_counter()
             if case == "scan_count":
-                len(pd.read_csv(f"{d}/employees.csv"))
+                result = len(pd.read_csv(f"{d}/employees.csv"))
             elif case == "filter_count":
                 df = pd.read_csv(f"{d}/employees.csv")
-                (df["age"] > 40).sum()
+                result = (df["age"] > 40).sum()
             elif case == "groupby_mean":
-                pd.read_csv(f"{d}/employees.csv").groupby("department")["salary"].mean()
+                result = pd.read_csv(f"{d}/employees.csv").groupby("department")["salary"].mean()
             elif case == "groupby_highcard":
-                len(pd.read_csv(f"{d}/employees.csv").groupby("name")["salary"].sum())
+                result = len(pd.read_csv(f"{d}/employees.csv").groupby("name")["salary"].sum())
             elif case == "join_groupby":
                 e = pd.read_csv(f"{d}/employees.csv")
                 dp = pd.read_csv(f"{d}/dept.csv")
-                e.merge(dp, on="department").groupby("department")["salary"].sum()
+                result = e.merge(dp, on="department").groupby("department")["salary"].sum()
             elif case == "skew_join":
-                len(pd.read_csv(f"{d}/skew.csv").merge(pd.read_csv(f"{d}/skew_dim.csv"), on="k"))
+                result = len(
+                    pd.read_csv(f"{d}/skew.csv").merge(pd.read_csv(f"{d}/skew_dim.csv"), on="k")
+                )
             elif case == "tiny_groupby":
-                len(pd.read_csv(f"{d}/dept.csv").groupby("department").size())
+                result = len(pd.read_csv(f"{d}/dept.csv").groupby("department").size())
             dt = time.perf_counter() - t0
+        extra["result_signature"] = _result_signature(result)
     elif eng_name == "duckdb":
         import duckdb
 
@@ -152,8 +173,9 @@ def run(args):
         }[case]
         with PeakRSS() as m:
             t0 = time.perf_counter()
-            con.execute(sql).fetchall()
+            result = con.execute(sql).fetchall()
             dt = time.perf_counter() - t0
+        extra["result_signature"] = _result_signature(result)
     else:
         raise SystemExit(f"unknown engine {eng_name}")
     print(

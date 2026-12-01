@@ -466,6 +466,7 @@ def test_build_audit_prompt_includes_report_and_udf_evidence():
         udf_issues=["worker UDF imports heavyweight module 'pandas'."],
         sizing_verdict="TOO_SMALL",
         estimated_peak_bytes=10 << 20,
+        estimated_peak_range=(10 << 20, 40 << 20),
         task_budget_bytes=2 << 20,
         num_workers=2,
     )
@@ -477,7 +478,18 @@ def test_build_audit_prompt_includes_report_and_udf_evidence():
     assert "TOO_SMALL" in prompt
     assert "Projected peak memory: 10.0 MB total" in prompt
     assert "task budget: 2.0 MB per worker" in prompt
+    assert "Estimate range confidence: 33%" in prompt
     assert "def transform(row)" in prompt
+
+
+def test_summary_confidence_is_derived_from_estimate_range_width():
+    report = PreflightReport(
+        estimated_peak_bytes=200,
+        estimated_peak_range=(100, 400),
+    )
+
+    assert "Estimate range confidence: 33%" in report.summary()
+    assert "Completion confidence:" not in report.summary()
 
 
 def test_run_ai_audit_uses_bounded_mocked_local_pipeline():

@@ -125,6 +125,8 @@ temporary directory and estimate peak memory with a range and dominant component
 `stats=True` to scan full-plan grouping keys for exact cardinality when a more reliable estimate
 is worth the additional I/O. Configure optional JSONL execution telemetry with
 `PyFlowConfig(telemetry_path="runs.jsonl")`; sampled preflight runs never write telemetry.
+For sampled reports, range confidence is `1 / (1 + log2(high / low))`; narrower estimate ranges
+therefore yield higher confidence. Static-only reports do not claim a range confidence.
 For a local Hugging Face review of the findings and UDF source, install `pip install "pyflow[ai]"`.
 The first audit may download the configured model if it is not already cached.
 
@@ -135,7 +137,9 @@ print(report.summary())
 
 `DataFrame.stats(columns, approx=True)` returns approximate distinct counts by default. Run
 `python benchmarks/calibrate_preflight.py` to compare sampled estimates with full thread-mode
-collection peaks on the local machine.
+collection peaks on the local machine. After freezing estimator changes, run
+`python benchmarks/calibrate_preflight.py --holdout` once to evaluate independent wide-string,
+Zipf-skew, chunk-size, and process-mode workloads.
 
 ## How it works
 
