@@ -37,14 +37,17 @@ Example (replace the input paths with your CSV files):
 
 ```python
 from pyflow import DataFrame
+
 employees = DataFrame.read_csv("data/employees.csv")
 departments = DataFrame.read_csv("data/departments.csv")
-top = (employees.join(departments, on="department")
-       .filter(employees["age"] > 25)
-       .groupby("department")
-       .agg(avg_pay=("salary", "mean"))
-       .sort("avg_pay", ascending=False)
-       .limit(5))
+top = (
+    employees.join(departments, on="department")
+    .filter(employees["age"] > 25)
+    .groupby("department")
+    .agg(avg_pay=("salary", "mean"))
+    .sort("avg_pay", ascending=False)
+    .limit(5)
+)
 top.show()
 ```
 
@@ -95,18 +98,21 @@ cross-platform testing, focused bug fixes, and reproducible benchmark reports.
 
 ```python
 from pyflow import DataFrame, set_config
+
 set_config(n_workers=4, memory_budget_bytes=512 << 20)
 
-df   = DataFrame.read_csv("data/employees.csv")
+df = DataFrame.read_csv("data/employees.csv")
 dept = DataFrame.read_csv("data/dept.csv")
 
-(df.join(dept, on="department", how="inner")         # auto-broadcasts small join sides
-   .filter(df["age"] > 25)                           # pushed below Join by the optimizer
-   .groupby("department")
-   .agg(avg_pay=("salary", "mean"), n=("*", "count"))
-   .sort("avg_pay", ascending=False)
-   .limit(5)                                         # fused into bounded-heap Top-N
-   .show())
+(
+    df.join(dept, on="department", how="inner")  # auto-broadcasts small join sides
+    .filter(df["age"] > 25)  # pushed below Join by the optimizer
+    .groupby("department")
+    .agg(avg_pay=("salary", "mean"), n=("*", "count"))
+    .sort("avg_pay", ascending=False)
+    .limit(5)  # fused into bounded-heap Top-N
+    .show()
+)
 
 df.join(dept, on="department").filter(df["age"] > 25).explain()
 ```
@@ -192,9 +198,10 @@ python -m pyflow.distributed --port 9001 --procs 2 --token s3cret    # on each m
 ```
 ```python
 from pyflow import Executor, RemoteScheduler, PyFlowConfig, DataFrame
+
 sched = RemoteScheduler([("10.0.0.5", 9001), ("10.0.0.6", 9001)], token="s3cret")
 with Executor(scheduler=sched, config=PyFlowConfig(chunk_size=50_000)) as eng:
-    df = DataFrame.read_csv("/shared/employees.csv")      # path must be readable by workers
+    df = DataFrame.read_csv("/shared/employees.csv")  # path must be readable by workers
     df.groupby("department").agg(n=("*", "count")).show(engine=eng)
 ```
 **Security:** tasks are pickled; unpickling runs code. Use only on trusted networks.

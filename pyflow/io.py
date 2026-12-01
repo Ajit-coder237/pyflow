@@ -7,6 +7,7 @@ Limitation: range splitting assumes no quoted field contains a newline. ``plan_s
 checks a sample for that and falls back to a sequential scan if it sees one; pass
 ``multiline=True`` to force the fallback (or ``False`` to skip the check).
 """
+
 from __future__ import annotations
 import csv
 import io as _io
@@ -43,13 +44,14 @@ def _coerce_one(v: str):
         return v
 
 
-def infer_types(path: str, header: list[str], data_start: int,
-                delimiter: str = ",", n_rows: int = 5000) -> dict[str, str]:
+def infer_types(
+    path: str, header: list[str], data_start: int, delimiter: str = ",", n_rows: int = 5000
+) -> dict[str, str]:
     """Infer one type per column ('int' | 'float' | 'str') from the first rows.
 
     A single file-wide type per column keeps chunks consistent with each other
     (per-chunk inference could give int in one chunk and str in the next)."""
-    rank = {c: 0 for c in header}          # 0=int, 1=float, 2=str
+    rank = {c: 0 for c in header}  # 0=int, 1=float, 2=str
     with open(path, "rb") as f:
         f.seek(data_start)
         lines = []
@@ -64,7 +66,8 @@ def infer_types(path: str, header: list[str], data_start: int,
                 continue
             if rank[c] == 0:
                 try:
-                    int(v); continue
+                    int(v)
+                    continue
                 except ValueError:
                     rank[c] = 1
             try:
@@ -96,14 +99,19 @@ def _has_multiline_quotes(path: str, data_start: int, delimiter: str) -> bool:
     cut = sample.rfind(b"\n")
     if cut <= 0:
         return True
-    text = sample[:cut + 1].decode("utf-8", "replace")
+    text = sample[: cut + 1].decode("utf-8", "replace")
     physical = text.count("\n")
     logical = sum(1 for _ in csv.reader(_io.StringIO(text, newline=""), delimiter=delimiter))
     return logical < physical
 
 
-def plan_scan(path: str, split_bytes: int | None, n_workers: int,
-              delimiter: str = ",", multiline: bool | None = None):
+def plan_scan(
+    path: str,
+    split_bytes: int | None,
+    n_workers: int,
+    delimiter: str = ",",
+    multiline: bool | None = None,
+):
     """Return (header, types, ranges). ranges=None means 'use sequential scan'."""
     header, data_start = read_header(path, delimiter)
     types = infer_types(path, header, data_start, delimiter)
@@ -123,7 +131,7 @@ def plan_scan(path: str, split_bytes: int | None, n_workers: int,
         for i in range(1, n_splits):
             b = data_start + i * split_bytes
             f.seek(b - 1)
-            f.readline()                 # advance to the first line start >= b
+            f.readline()  # advance to the first line start >= b
             bounds.append(min(f.tell(), size))
     bounds.append(size)
     ranges = [(s, e) for s, e in zip(bounds, bounds[1:])]
@@ -148,7 +156,7 @@ def _rows_to_chunk(names, idxs, types, rows) -> Chunk:
     for name, i in zip(names, idxs):
         try:
             raw = [r[i] for r in rows]
-        except IndexError:                      # ragged rows: pad with ''
+        except IndexError:  # ragged rows: pad with ''
             raw = [r[i] if i < len(r) else "" for r in rows]
         cols[name] = _convert(raw, types.get(name, "str"))
     return Chunk(cols, len(rows))
@@ -166,18 +174,19 @@ def _iter_rows_chunks(row_iter, header, types, chunk_size, usecols):
     names, idxs = _select(header, usecols)
     buf, emitted = [], False
     for row in row_iter:
-        if not row:                              # blank line
+        if not row:  # blank line
             continue
         buf.append(row)
         if len(buf) >= chunk_size:
             yield _rows_to_chunk(names, idxs, types, buf)
             buf, emitted = [], True
-    if buf or not emitted:                       # always yield >=1 chunk (schema)
+    if buf or not emitted:  # always yield >=1 chunk (schema)
         yield _rows_to_chunk(names, idxs, types, buf)
 
 
-def iter_range_chunks(path, start, end, header, types, delimiter=",",
-                      chunk_size=50_000, usecols=None):
+def iter_range_chunks(
+    path, start, end, header, types, delimiter=",", chunk_size=50_000, usecols=None
+):
     """Stream Chunks for one byte range; memory is bounded by chunk_size."""
     with open(path, "rb") as f:
         reader = csv.reader(_lines(f, start, end), delimiter=delimiter)

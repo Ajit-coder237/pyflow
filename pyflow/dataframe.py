@@ -1,4 +1,5 @@
 """User-facing lazy DataFrame API."""
+
 from __future__ import annotations
 import atexit
 import math
@@ -9,12 +10,24 @@ from .aggregations import normalize_specs
 from .config import PyFlowConfig
 from .executor import Executor
 from .plan import (
-    ScanCSV, Filter, Project, MapRows, WithColumn, Limit, GroupByAggregate, Join,
-    Repartition, Sort, Distinct,
+    ScanCSV,
+    Filter,
+    Project,
+    MapRows,
+    WithColumn,
+    Limit,
+    GroupByAggregate,
+    Join,
+    Repartition,
+    Sort,
+    Distinct,
 )
 from .predicate import Column, _coerce
 from .preflight import (
-    PreflightReport, _auto_config_with_report, analyze_plan_static, extract_udf_sources,
+    PreflightReport,
+    _auto_config_with_report,
+    analyze_plan_static,
+    extract_udf_sources,
     run_sample_preflight,
 )
 from .stats import HyperLogLog
@@ -73,8 +86,14 @@ class DataFrame:
 
     # ---- constructors ------------------------------------------------
     @classmethod
-    def read_csv(cls, path: str, chunk_size: int | None = None, delimiter: str = ",",
-                 multiline: bool | None = None, config=None) -> "DataFrame":
+    def read_csv(
+        cls,
+        path: str,
+        chunk_size: int | None = None,
+        delimiter: str = ",",
+        multiline: bool | None = None,
+        config=None,
+    ) -> "DataFrame":
         # chunk_size=None => resolved from the *engine's* config at execution time
         return cls(ScanCSV(path, chunk_size, delimiter, multiline), config)
 
@@ -107,17 +126,19 @@ class DataFrame:
         for k in keys:
             flat.extend(k) if isinstance(k, (list, tuple)) else flat.append(k)
         if not flat:
-            raise ValueError("groupby() needs at least one key; use df.agg(...) for a global aggregate")
+            raise ValueError(
+                "groupby() needs at least one key; use df.agg(...) for a global aggregate"
+            )
         return GroupByFrame(self, flat)
 
     def agg(self, spec=None, **named) -> "DataFrame":
         """Global aggregate (no grouping): df.agg(total=('salary', 'sum'))."""
         specs = normalize_specs(spec, named)
-        return DataFrame(
-            GroupByAggregate(self._plan, [], specs, 1), self._config)
+        return DataFrame(GroupByAggregate(self._plan, [], specs, 1), self._config)
 
-    def join(self, other: "DataFrame", on, how: str = "inner",
-             num_partitions: int | None = None) -> "DataFrame":
+    def join(
+        self, other: "DataFrame", on, how: str = "inner", num_partitions: int | None = None
+    ) -> "DataFrame":
         """Hash join (adaptive broadcast or shuffled Grace hash join).
         NULL keys never match (SQL semantics). 'inner', 'left', 'right', 'outer'."""
         return DataFrame(Join(self._plan, other._plan, on, how, num_partitions), self._config)
@@ -125,8 +146,9 @@ class DataFrame:
     def repartition(self, n: int) -> "DataFrame":
         return DataFrame(Repartition(self._plan, int(n)), self._config)
 
-    def sort(self, *keys, ascending: bool | list[bool] = True,
-             num_partitions: int | None = None) -> "DataFrame":
+    def sort(
+        self, *keys, ascending: bool | list[bool] = True, num_partitions: int | None = None
+    ) -> "DataFrame":
         """Budgeted external merge sort (fuses with limit(n) into bounded-heap Top-N)."""
         flat = []
         for k in keys:
@@ -146,21 +168,22 @@ class DataFrame:
 
     drop_duplicates = distinct
 
-    def preflight(self, sample_fraction: float = 0.0, ai_audit: bool = False,
-                  config: PyFlowConfig | None = None,
-                  stats: bool = False) -> PreflightReport:
+    def preflight(
+        self,
+        sample_fraction: float = 0.0,
+        ai_audit: bool = False,
+        config: PyFlowConfig | None = None,
+        stats: bool = False,
+    ) -> PreflightReport:
         """Inspect the plan statically, optionally running a bounded CSV sample."""
         if isinstance(sample_fraction, bool) or not isinstance(sample_fraction, (int, float)):
             raise TypeError("sample_fraction must be a number between 0.0 and 1.0")
-        if (sample_fraction < 0.0 or sample_fraction > 1.0
-                or not math.isfinite(sample_fraction)):
+        if sample_fraction < 0.0 or sample_fraction > 1.0 or not math.isfinite(sample_fraction):
             raise ValueError("sample_fraction must be between 0.0 and 1.0")
 
         cfg = config or self._get_config()
         report = (
-            run_sample_preflight(
-                self._plan, cfg, sample_fraction or 0.02, stats=stats
-            )
+            run_sample_preflight(self._plan, cfg, sample_fraction or 0.02, stats=stats)
             if sample_fraction > 0.0 or stats
             else analyze_plan_static(self._plan, cfg)
         )
@@ -174,8 +197,12 @@ class DataFrame:
             )
         return report
 
-    def auto_config(self, available_ram_gb: float = 4.0, n_workers: int | None = None,
-                    sample_fraction: float = 0.02) -> PyFlowConfig:
+    def auto_config(
+        self,
+        available_ram_gb: float = 4.0,
+        n_workers: int | None = None,
+        sample_fraction: float = 0.02,
+    ) -> PyFlowConfig:
         """Recommend worker, memory, broadcast, and chunk settings from a sample."""
         recommended, report = _auto_config_with_report(
             self._plan,

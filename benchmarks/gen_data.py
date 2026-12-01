@@ -5,6 +5,7 @@ employees.csv : id,name,age,department,salary,city,score,active,note   (wide on 
 dept.csv      : department,budget
 skew.csv      : id,k,v   where a fraction `--hot` of rows share one hot key
 """
+
 import argparse
 import csv
 import os
@@ -19,10 +20,19 @@ def employees(path, rows, n_dept=20, seed=42):
         w = csv.writer(f)
         w.writerow(["id", "name", "age", "department", "salary", "city", "score", "active", "note"])
         for i in range(rows):
-            w.writerow([i, f"user{i}", rnd.randint(18, 70), f"dept_{rnd.randint(0, n_dept - 1):02d}",
-                        rnd.randint(40_000, 200_000), rnd.choice(CITIES),
-                        round(rnd.random() * 100, 3), rnd.choice(["true", "false"]),
-                        "note-" + "x" * rnd.randint(5, 25)])
+            w.writerow(
+                [
+                    i,
+                    f"user{i}",
+                    rnd.randint(18, 70),
+                    f"dept_{rnd.randint(0, n_dept - 1):02d}",
+                    rnd.randint(40_000, 200_000),
+                    rnd.choice(CITIES),
+                    round(rnd.random() * 100, 3),
+                    rnd.choice(["true", "false"]),
+                    "note-" + "x" * rnd.randint(5, 25),
+                ]
+            )
 
 
 def depts(path, n_dept=20, seed=1):

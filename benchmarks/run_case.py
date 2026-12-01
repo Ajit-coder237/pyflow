@@ -3,6 +3,7 @@
 Peak memory = max over time of the summed RSS of this process and all its children
 (sampled every 10 ms), so PyFlow worker processes are counted, unlike ru_maxrss.
 """
+
 import argparse
 import json
 import os
@@ -47,6 +48,7 @@ class PeakRSS:
 # ----------------------------- cases ------------------------------------
 def _pf(engine_kw):
     from pyflow import DataFrame, Executor, PyFlowConfig
+
     return DataFrame, Executor(config=PyFlowConfig(**engine_kw))
 
 
@@ -57,7 +59,10 @@ def run(args):
     if eng_name == "pyflow":
         DataFrame, eng = _pf(kw)
         emp, dept = DataFrame.read_csv(f"{d}/employees.csv"), DataFrame.read_csv(f"{d}/dept.csv")
-        skew_l, skew_r = DataFrame.read_csv(f"{d}/skew.csv"), DataFrame.read_csv(f"{d}/skew_dim.csv")
+        skew_l, skew_r = (
+            DataFrame.read_csv(f"{d}/skew.csv"),
+            DataFrame.read_csv(f"{d}/skew_dim.csv"),
+        )
         # warm the worker pool so spawn cost is reported separately from query time
         t0 = time.perf_counter()
         DataFrame.read_csv(f"{d}/dept.csv").count(engine=eng)
@@ -65,14 +70,34 @@ def run(args):
         queries = {
             "scan_count": lambda: emp.count(engine=eng),
             "filter_count": lambda: emp.filter(emp["age"] > 40).count(engine=eng),
-            "groupby_mean": lambda: emp.groupby("department").agg({"salary": "mean"}).collect(engine=eng),
-            "groupby_highcard": lambda: emp.groupby("name").agg(s=("salary", "sum")).count(engine=eng),
-            "join_groupby": lambda: emp.join(dept, on="department").groupby("department").agg(s=("salary", "sum")).collect(engine=eng),
-            "join_filter": lambda: emp.join(dept, on="department").filter(emp["age"] > 60).count(engine=eng),
+            "groupby_mean": lambda: (
+                emp.groupby("department").agg({"salary": "mean"}).collect(engine=eng)
+            ),
+            "groupby_highcard": lambda: (
+                emp.groupby("name").agg(s=("salary", "sum")).count(engine=eng)
+            ),
+            "join_groupby": lambda: (
+                emp.join(dept, on="department")
+                .groupby("department")
+                .agg(s=("salary", "sum"))
+                .collect(engine=eng)
+            ),
+            "join_filter": lambda: (
+                emp.join(dept, on="department").filter(emp["age"] > 60).count(engine=eng)
+            ),
             "skew_join": lambda: skew_l.join(skew_r, on="k").count(engine=eng),
-            "tiny_groupby": lambda: dept.groupby("department").agg(n=("*", "count")).count(engine=eng),
-            "sort_full": lambda: emp.select("id", "salary").sort("salary", ascending=False).count(engine=eng),
-            "sort_topn": lambda: emp.select("id", "salary").sort("salary", ascending=False).limit(20).collect(engine=eng),
+            "tiny_groupby": lambda: (
+                dept.groupby("department").agg(n=("*", "count")).count(engine=eng)
+            ),
+            "sort_full": lambda: (
+                emp.select("id", "salary").sort("salary", ascending=False).count(engine=eng)
+            ),
+            "sort_topn": lambda: (
+                emp.select("id", "salary")
+                .sort("salary", ascending=False)
+                .limit(20)
+                .collect(engine=eng)
+            ),
         }
         fn = queries[case]
         with PeakRSS() as m:
@@ -80,23 +105,32 @@ def run(args):
             fn()
             dt = time.perf_counter() - t0
         st = eng.stats
-        extra["stages"] = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items()
-                            if k != "bucket_sizes"} for s in st]
+        extra["stages"] = [
+            {
+                k: (round(v, 4) if isinstance(v, float) else v)
+                for k, v in s.items()
+                if k != "bucket_sizes"
+            }
+            for s in st
+        ]
         eng.close()
     elif eng_name == "pandas":
         import pandas as pd
+
         with PeakRSS() as m:
             t0 = time.perf_counter()
             if case == "scan_count":
                 len(pd.read_csv(f"{d}/employees.csv"))
             elif case == "filter_count":
-                df = pd.read_csv(f"{d}/employees.csv"); (df["age"] > 40).sum()
+                df = pd.read_csv(f"{d}/employees.csv")
+                (df["age"] > 40).sum()
             elif case == "groupby_mean":
                 pd.read_csv(f"{d}/employees.csv").groupby("department")["salary"].mean()
             elif case == "groupby_highcard":
                 len(pd.read_csv(f"{d}/employees.csv").groupby("name")["salary"].sum())
             elif case == "join_groupby":
-                e = pd.read_csv(f"{d}/employees.csv"); dp = pd.read_csv(f"{d}/dept.csv")
+                e = pd.read_csv(f"{d}/employees.csv")
+                dp = pd.read_csv(f"{d}/dept.csv")
                 e.merge(dp, on="department").groupby("department")["salary"].sum()
             elif case == "skew_join":
                 len(pd.read_csv(f"{d}/skew.csv").merge(pd.read_csv(f"{d}/skew_dim.csv"), on="k"))
@@ -105,6 +139,7 @@ def run(args):
             dt = time.perf_counter() - t0
     elif eng_name == "duckdb":
         import duckdb
+
         con = duckdb.connect()
         sql = {
             "scan_count": f"select count(*) from read_csv_auto('{d}/employees.csv')",
@@ -121,8 +156,18 @@ def run(args):
             dt = time.perf_counter() - t0
     else:
         raise SystemExit(f"unknown engine {eng_name}")
-    print(json.dumps({"engine": eng_name, "case": case, "cfg": kw, "seconds": round(dt, 4),
-                      "peak_rss_mb": round(m.peak / 2**20, 1), **extra}))
+    print(
+        json.dumps(
+            {
+                "engine": eng_name,
+                "case": case,
+                "cfg": kw,
+                "seconds": round(dt, 4),
+                "peak_rss_mb": round(m.peak / 2**20, 1),
+                **extra,
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

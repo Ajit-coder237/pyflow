@@ -4,8 +4,10 @@ import sys
 
 from pyflow.hashing import stable_hash, stable_hash1
 
-CODE = ("from pyflow.hashing import stable_hash;"
-        "print([stable_hash(k) for k in [('alice',),('bob',1),(None,),(3,),(2.5,'x'),('',)]])")
+CODE = (
+    "from pyflow.hashing import stable_hash;"
+    "print([stable_hash(k) for k in [('alice',),('bob',1),(None,),(3,),(2.5,'x'),('',)]])"
+)
 
 
 def test_hash_identical_across_processes_and_seeds():
@@ -19,10 +21,12 @@ def test_hash_identical_across_processes_and_seeds():
 def test_builtin_hash_would_differ():
     """Documents why stable_hash exists: str hash() differs between processes."""
     code = "print(hash('alice'))"
-    a = subprocess.check_output([sys.executable, "-c", code], text=True,
-                                env=dict(os.environ, PYTHONHASHSEED="1"))
-    b = subprocess.check_output([sys.executable, "-c", code], text=True,
-                                env=dict(os.environ, PYTHONHASHSEED="2"))
+    a = subprocess.check_output(
+        [sys.executable, "-c", code], text=True, env=dict(os.environ, PYTHONHASHSEED="1")
+    )
+    b = subprocess.check_output(
+        [sys.executable, "-c", code], text=True, env=dict(os.environ, PYTHONHASHSEED="2")
+    )
     assert a != b
 
 
