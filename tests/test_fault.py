@@ -1,10 +1,19 @@
 """Fault tolerance: retries, crashed worker processes, dead/hostile TCP workers."""
+
 import threading
 import time
 
 import pytest
 
-from pyflow import DataFrame, LocalScheduler, PyFlowConfig, Executor, RemoteScheduler, Task, WorkerServer
+from pyflow import (
+    DataFrame,
+    LocalScheduler,
+    PyFlowConfig,
+    Executor,
+    RemoteScheduler,
+    Task,
+    WorkerServer,
+)
 from pyflow import _testing as tt
 from helpers import assert_same_rows, make_people, people_csv, ref_groupby, ref_join, write_csv
 
@@ -21,7 +30,7 @@ def test_deterministic_failure_surfaces_traceback():
     s = LocalScheduler(2, use_processes=False, max_retries=1)
     r = s.run([Task("x", tt.always_fail, ()), Task("y", tt.echo, (7,))])
     assert not r["x"].ok and "deterministic failure" in r["x"].error
-    assert r["y"].ok and r["y"].value == 7           # one bad task does not poison the rest
+    assert r["y"].ok and r["y"].value == 7  # one bad task does not poison the rest
     s.shutdown()
 
 
@@ -64,7 +73,9 @@ def addrs(servers):
 def test_remote_runs_all_tasks(workers):
     rs = RemoteScheduler(addrs(workers))
     res = rs.run([Task(f"t{i}", tt.echo, (i,)) for i in range(60)])
-    assert all(r.ok for r in res.values()) and [res[f"t{i}"].value for i in range(60)] == list(range(60))
+    assert all(r.ok for r in res.values()) and [res[f"t{i}"].value for i in range(60)] == list(
+        range(60)
+    )
 
 
 def test_remote_retries_task_errors(workers, tmp_path):
@@ -107,7 +118,7 @@ def test_hmac_token_authenticates_and_rejects():
         t0 = time.time()
         bad = RemoteScheduler([("127.0.0.1", s.port)], token="wrong", connect_timeout=1)
         res = bad.run([Task("a", tt.echo, (5,))])
-        assert not res["a"].ok and time.time() - t0 < 15          # no livelock
+        assert not res["a"].ok and time.time() - t0 < 15  # no livelock
         none = RemoteScheduler([("127.0.0.1", s.port)], connect_timeout=1)
         assert not none.run([Task("a", tt.echo, (5,))])["a"].ok
     finally:
@@ -133,7 +144,12 @@ def test_full_query_over_remote_workers_with_a_worker_dying(workers, tmp_path):
     cfg = PyFlowConfig(chunk_size=60, scan_split_bytes=2500, use_processes=False)
     with Executor(scheduler=rs, config=cfg) as eng:
         threading.Timer(0.05, workers[1].stop).start()
-        agg = DataFrame.read_csv(lp).groupby("k_str").agg(s=("y", "sum"), n=("*", "count")).collect(engine=eng)
+        agg = (
+            DataFrame.read_csv(lp)
+            .groupby("k_str")
+            .agg(s=("y", "sum"), n=("*", "count"))
+            .collect(engine=eng)
+        )
         joined = DataFrame.read_csv(lp).join(DataFrame.read_csv(rp), on="k_str").collect(engine=eng)
         assert all(s["disk_shuffle_bytes"] == 0 for s in eng.stats if "disk_shuffle_bytes" in s)
     assert_same_rows(agg, ref_groupby(rows, ["k_str"], [("s", "y", "sum"), ("n", "*", "count")]))

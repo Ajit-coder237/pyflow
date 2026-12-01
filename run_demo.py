@@ -1,4 +1,5 @@
 """End-to-end demo: generate data, run a few queries, show the plan and shuffle stats."""
+
 import csv
 import os
 import random
@@ -16,8 +17,15 @@ def make_data():
         w = csv.writer(f)
         w.writerow(["id", "name", "age", "department", "salary"])
         for i in range(200_000):
-            w.writerow([i, f"user{i}", rnd.randint(18, 70), f"dept_{rnd.randint(0, 9)}",
-                        rnd.randint(40_000, 200_000)])
+            w.writerow(
+                [
+                    i,
+                    f"user{i}",
+                    rnd.randint(18, 70),
+                    f"dept_{rnd.randint(0, 9)}",
+                    rnd.randint(40_000, 200_000),
+                ]
+            )
     with open("data/dept.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["department", "city"])
@@ -44,7 +52,11 @@ def main():
         timed("limit", lambda: emp.show(5, engine=eng))
 
         print("[2] plan: only the columns the query needs are parsed")
-        q = emp.filter(emp["age"] > 40).groupby("department").agg(avg_pay=("salary", "mean"), n=("*", "count"))
+        q = (
+            emp.filter(emp["age"] > 40)
+            .groupby("department")
+            .agg(avg_pay=("salary", "mean"), n=("*", "count"))
+        )
         q.explain(engine=eng)
         print()
         timed("groupby", lambda: q.show(engine=eng))
@@ -56,9 +68,11 @@ def main():
         print("[4] what the adaptive planner did")
         for s in eng.stats:
             if s["kind"].startswith("reduce"):
-                print(f"   stage {s['stage']:>2} {s['kind']:<12} buckets={s.get('buckets')} "
-                      f"-> reduce tasks={s['tasks']}  shuffle={s.get('shuffle_bytes', 0) / 1e6:.1f} MB "
-                      f"skew_splits={s.get('skew_splits', 0)}")
+                print(
+                    f"   stage {s['stage']:>2} {s['kind']:<12} buckets={s.get('buckets')} "
+                    f"-> reduce tasks={s['tasks']}  shuffle={s.get('shuffle_bytes', 0) / 1e6:.1f} MB "
+                    f"skew_splits={s.get('skew_splits', 0)}"
+                )
 
 
 # the 'spawn' start method re-imports this module in every worker: keep the guard

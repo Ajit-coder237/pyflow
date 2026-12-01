@@ -1,4 +1,5 @@
 """Reference implementations and data builders for validation tests."""
+
 import csv
 import math
 import os
@@ -23,13 +24,15 @@ def make_people(n=600, seed=1, n_keys=17):
     rnd = random.Random(seed)
     rows = []
     for i in range(n):
-        rows.append({
-            "id": i,
-            "k_str": f"key{rnd.randint(0, n_keys - 1)}",
-            "k_int": rnd.randint(0, n_keys - 1),
-            "x": None if rnd.random() < 0.1 else round(rnd.uniform(-50, 50), 3),
-            "y": None if rnd.random() < 0.1 else rnd.randint(-100, 100),
-        })
+        rows.append(
+            {
+                "id": i,
+                "k_str": f"key{rnd.randint(0, n_keys - 1)}",
+                "k_int": rnd.randint(0, n_keys - 1),
+                "x": None if rnd.random() < 0.1 else round(rnd.uniform(-50, 50), 3),
+                "y": None if rnd.random() < 0.1 else rnd.randint(-100, 100),
+            }
+        )
     return rows
 
 
@@ -102,8 +105,10 @@ def ref_join(left, right, on, how):
 
 
 def _key(row):
-    return tuple((k, "" if v is None else (round(v, 6) if isinstance(v, float) else v))
-                 for k, v in sorted(row.items()))
+    return tuple(
+        (k, "" if v is None else (round(v, 6) if isinstance(v, float) else v))
+        for k, v in sorted(row.items())
+    )
 
 
 def assert_same_rows(got, want):
@@ -124,14 +129,27 @@ def assert_same_rows(got, want):
 
 # ---------------------- engine configurations --------------------------
 CONFIGS = {
-    "threads-adaptive": dict(use_processes=False, adaptive=True, chunk_size=37,
-                             scan_split_bytes=700, n_workers=3),
-    "threads-static": dict(use_processes=False, adaptive=False, num_partitions=3,
-                           chunk_size=50, scan_split_bytes=900, n_workers=2),
-    "threads-spill": dict(use_processes=False, adaptive=True, chunk_size=20,
-                          scan_split_bytes=500, n_workers=2,
-                          memory_budget_bytes=6_000, min_partition_bytes=1,
-                          target_partition_bytes=2_000),
+    "threads-adaptive": dict(
+        use_processes=False, adaptive=True, chunk_size=37, scan_split_bytes=700, n_workers=3
+    ),
+    "threads-static": dict(
+        use_processes=False,
+        adaptive=False,
+        num_partitions=3,
+        chunk_size=50,
+        scan_split_bytes=900,
+        n_workers=2,
+    ),
+    "threads-spill": dict(
+        use_processes=False,
+        adaptive=True,
+        chunk_size=20,
+        scan_split_bytes=500,
+        n_workers=2,
+        memory_budget_bytes=6_000,
+        min_partition_bytes=1,
+        target_partition_bytes=2_000,
+    ),
 }
 
 

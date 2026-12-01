@@ -1,4 +1,5 @@
 """Adaptive shuffle: coalescing, skew splitting, and that results stay correct."""
+
 import os
 import random
 
@@ -27,10 +28,10 @@ def test_groups_are_contiguous_complete_and_bounded():
     sizes = [rnd.randint(0, 40 * MB) for _ in range(64)]
     c = cfg(target_partition_bytes=64 * MB)
     groups = plan_groups(sizes, c, n_workers=4)
-    assert [b for g in groups for b in g] == list(range(64))          # complete, in order
+    assert [b for g in groups for b in g] == list(range(64))  # complete, in order
     tgt = coalesce_target(sum(sizes), c, 4)
     for g in groups:
-        if len(g) > 1:                                                # multi-bucket => <= target
+        if len(g) > 1:  # multi-bucket => <= target
             assert sum(sizes[b] for b in g) <= tgt + 1
 
 
@@ -70,7 +71,10 @@ def test_adaptive_uses_fewer_reduce_tasks_than_static(tmp_path):
     rows = make_people(400, seed=4)
     p = people_csv(str(tmp_path), rows)
     n = {}
-    for name, kw in {"adaptive": dict(adaptive=True), "static": dict(adaptive=False, num_partitions=16)}.items():
+    for name, kw in {
+        "adaptive": dict(adaptive=True),
+        "static": dict(adaptive=False, num_partitions=16),
+    }.items():
         with make_engine(dict(use_processes=False, n_workers=4, chunk_size=100), **kw) as eng:
             got = DataFrame.read_csv(p).groupby("k_str").agg(s=("y", "sum")).collect(engine=eng)
             n[name] = [s for s in eng.stats if s["kind"] == "reduce-agg"][0]["tasks"]
@@ -80,24 +84,43 @@ def test_adaptive_uses_fewer_reduce_tasks_than_static(tmp_path):
 
 def _skewed_tables(tmp, n_left=4000, hot_frac=0.85, seed=0):
     rnd = random.Random(seed)
-    left = [{"id": i, "k": "HOT" if rnd.random() < hot_frac else f"k{rnd.randint(0, 40)}",
-             "v": rnd.randint(0, 99)} for i in range(n_left)]
+    left = [
+        {
+            "id": i,
+            "k": "HOT" if rnd.random() < hot_frac else f"k{rnd.randint(0, 40)}",
+            "v": rnd.randint(0, 99),
+        }
+        for i in range(n_left)
+    ]
     right = [{"k": k, "w": i} for i, k in enumerate(["HOT", "HOT"] + [f"k{j}" for j in range(41)])]
-    lp = write_csv(os.path.join(tmp, "L.csv"), ["id", "k", "v"], [[r["id"], r["k"], r["v"]] for r in left])
+    lp = write_csv(
+        os.path.join(tmp, "L.csv"), ["id", "k", "v"], [[r["id"], r["k"], r["v"]] for r in left]
+    )
     rp = write_csv(os.path.join(tmp, "R.csv"), ["k", "w"], [[r["k"], r["w"]] for r in right])
     return left, right, lp, rp
 
 
-SKEW = dict(use_processes=False, n_workers=4, chunk_size=200, scan_split_bytes=4000,
-            initial_buckets=16, min_partition_bytes=1, target_partition_bytes=30_000,
-            skew_factor=3.0, skew_min_bytes=1, broadcast_threshold_bytes=0)
+SKEW = dict(
+    use_processes=False,
+    n_workers=4,
+    chunk_size=200,
+    scan_split_bytes=4000,
+    initial_buckets=16,
+    min_partition_bytes=1,
+    target_partition_bytes=30_000,
+    skew_factor=3.0,
+    skew_min_bytes=1,
+    broadcast_threshold_bytes=0,
+)
 
 
 @pytest.mark.parametrize("how", ["inner", "left"])
 def test_skew_join_splits_hot_bucket_and_stays_correct(tmp_path, how):
     left, right, lp, rp = _skewed_tables(str(tmp_path))
     with make_engine(SKEW) as eng:
-        got = DataFrame.read_csv(lp).join(DataFrame.read_csv(rp), on="k", how=how).collect(engine=eng)
+        got = (
+            DataFrame.read_csv(lp).join(DataFrame.read_csv(rp), on="k", how=how).collect(engine=eng)
+        )
         st = [s for s in eng.stats if s["kind"] == "reduce-join"][0]
     assert st["skew_splits"] >= 1, st
     assert st["tasks"] > 1
@@ -109,8 +132,9 @@ def test_skew_split_reduces_critical_path(tmp_path):
     left, right, lp, rp = _skewed_tables(str(tmp_path))
     res = {}
     for name, adaptive in (("adaptive", True), ("static", False)):
-        with make_engine(SKEW, adaptive=adaptive, num_partitions=16,
-                         broadcast_threshold_bytes=0) as eng:
+        with make_engine(
+            SKEW, adaptive=adaptive, num_partitions=16, broadcast_threshold_bytes=0
+        ) as eng:
             DataFrame.read_csv(lp).join(DataFrame.read_csv(rp), on="k").count(engine=eng)
             st = [s for s in eng.stats if s["kind"] == "reduce-join"][0]
             # On Windows thread_time() has 15.6ms tick resolution, so for fast (<100ms)
@@ -138,7 +162,9 @@ def test_right_skew_inner_join_splits_right_side(tmp_path):
 def test_no_skew_no_split(tmp_path):
     rows = make_people(600, seed=8, n_keys=40)
     p = people_csv(str(tmp_path), rows)
-    r = write_csv(os.path.join(str(tmp_path), "r.csv"), ["k_str", "z"], [[f"key{i}", i] for i in range(40)])
+    r = write_csv(
+        os.path.join(str(tmp_path), "r.csv"), ["k_str", "z"], [[f"key{i}", i] for i in range(40)]
+    )
     with make_engine(SKEW) as eng:
         DataFrame.read_csv(p).join(DataFrame.read_csv(r), on="k_str").count(engine=eng)
         st = [s for s in eng.stats if s["kind"] == "reduce-join"][0]

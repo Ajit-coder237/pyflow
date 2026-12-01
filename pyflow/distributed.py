@@ -12,6 +12,7 @@ Scheduling is pull-based: each (worker, slot) connection takes the next task fro
 shared queue when it is free, so fast workers do more work and a dead worker's
 in-flight task is simply re-queued for the survivors.
 """
+
 from __future__ import annotations
 import argparse
 import hashlib
@@ -83,8 +84,7 @@ class WorkerServer:
     """Executes tasks. n_procs=0 runs them in handler threads (GIL-bound);
     n_procs>0 uses a spawn process pool for real CPU parallelism."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 0, n_procs: int = 0,
-                 token=None):
+    def __init__(self, host: str = "127.0.0.1", port: int = 0, n_procs: int = 0, token=None):
         self.host, self.port, self.n_procs = host, port, n_procs
         self.token = _tok(token)
         self._sock: socket.socket | None = None
@@ -118,10 +118,10 @@ class WorkerServer:
         try:
             with conn:
                 conn.settimeout(10)
-                hello = _recv_exact(conn, 4)          # protocol/auth-mode handshake
+                hello = _recv_exact(conn, 4)  # protocol/auth-mode handshake
                 conn.settimeout(None)
                 if hello != _hello(self.token):
-                    return                            # mismatched auth mode: close at once
+                    return  # mismatched auth mode: close at once
                 while True:
                     try:
                         payload = _recv(conn, self.token)
@@ -182,7 +182,7 @@ class _Conn:
         self.close()
         s = socket.create_connection(self.addr, timeout=self.timeout)
         s.sendall(_hello(self.token))
-        s.settimeout(self.task_timeout)      # None = wait as long as the task runs
+        s.settimeout(self.task_timeout)  # None = wait as long as the task runs
         self.sock = s
 
     def call(self, task: Task):
@@ -204,11 +204,17 @@ class _Conn:
 
 
 class RemoteScheduler:
-    shared_fs = False      # workers may be on other machines: no shared files
+    shared_fs = False  # workers may be on other machines: no shared files
 
-    def __init__(self, workers: list[tuple[str, int]], max_retries: int = 2,
-                 slots_per_worker: int = 2, token=None, connect_timeout: float = 5.0,
-                 task_timeout: float | None = None):
+    def __init__(
+        self,
+        workers: list[tuple[str, int]],
+        max_retries: int = 2,
+        slots_per_worker: int = 2,
+        token=None,
+        connect_timeout: float = 5.0,
+        task_timeout: float | None = None,
+    ):
         if not workers:
             raise ValueError("Need at least one worker address")
         self.workers = list(workers)
@@ -216,7 +222,7 @@ class RemoteScheduler:
         self.slots = max(1, slots_per_worker)
         self.token = _tok(token)
         self.connect_timeout = connect_timeout
-        self.task_timeout = task_timeout      # per-call socket timeout (hung-worker guard)
+        self.task_timeout = task_timeout  # per-call socket timeout (hung-worker guard)
         self.n_workers = len(self.workers) * self.slots
         self.dead_workers: set[tuple[str, int]] = set()
 
@@ -272,14 +278,18 @@ class RemoteScheduler:
                             conn_fail[t.id] = conn_fail.get(t.id, 0) + 1
                             poison = conn_fail[t.id] > self.max_retries + len(self.workers)
                         if poison:
-                            finish(t.id, TaskResult(
-                                t.id, False, error="worker connection failed repeatedly"))
+                            finish(
+                                t.id,
+                                TaskResult(
+                                    t.id, False, error="worker connection failed repeatedly"
+                                ),
+                            )
                         else:
                             q.put(t)
                         conn.close()
                         time.sleep(0.05)
                         try:
-                            conn.connect()            # one reconnect attempt
+                            conn.connect()  # one reconnect attempt
                         except OSError:
                             with lock:
                                 self.dead_workers.add(addr)
@@ -326,13 +336,17 @@ def _main():
     ap = argparse.ArgumentParser(description="Run a PyFlow TCP worker")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=9001)
-    ap.add_argument("--procs", type=int, default=0,
-                    help="worker processes (0 = run tasks in threads)")
+    ap.add_argument(
+        "--procs", type=int, default=0, help="worker processes (0 = run tasks in threads)"
+    )
     ap.add_argument("--token", default=None, help="shared secret for HMAC frame auth")
     args = ap.parse_args()
     srv = WorkerServer(args.host, args.port, args.procs, args.token).start()
-    print(f"[pyflow.worker] listening on {args.host}:{srv.port} "
-          f"(procs={args.procs}, auth={'on' if args.token else 'off'})", flush=True)
+    print(
+        f"[pyflow.worker] listening on {args.host}:{srv.port} "
+        f"(procs={args.procs}, auth={'on' if args.token else 'off'})",
+        flush=True,
+    )
     threading.Event().wait()
 
 

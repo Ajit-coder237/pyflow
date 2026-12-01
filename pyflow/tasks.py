@@ -12,6 +12,7 @@ All functions here are module-level (picklable) and receive an ``env`` dict:
 Pipelines are *streaming*: scan -> filter -> project -> ... run one Chunk at a time,
 so a task's memory is bounded by chunk_size, not by partition size.
 """
+
 from __future__ import annotations
 import gc
 import heapq
@@ -51,6 +52,7 @@ def iter_pickles(path: str):
 @dataclass
 class Partition:
     """A materialised piece of a dataset: in-memory chunks and/or spill files."""
+
     pid: int
     chunks: list | None = None
     paths: list | None = None
@@ -71,6 +73,7 @@ class Partition:
 @dataclass
 class Block:
     """One map task's output for one shuffle bucket (inline items or a file)."""
+
     path: str | None = None
     items: list | None = None
     nbytes: int = 0
@@ -104,7 +107,7 @@ class CollectSink:
         self.f = self.path = None
         limit = None
         if env["files"]:
-            if env["shuffle_files"]:          # process mode: keep big outputs off the driver
+            if env["shuffle_files"]:  # process mode: keep big outputs off the driver
                 limit = env["inline_max"]
             if env.get("task_budget"):
                 b = env["task_budget"]
@@ -223,7 +226,8 @@ def _op_gen(op: tuple, chunks):
                 vals = list(fn(list(ch.to_rows())))
                 if len(vals) != ch.num_rows:
                     raise ValueError(
-                        f"with_column fn returned {len(vals)} values for {ch.num_rows} rows")
+                        f"with_column fn returned {len(vals)} values for {ch.num_rows} rows"
+                    )
                 cols[name] = vals
             yield Chunk(cols, ch.num_rows)
     elif kind == "limit":
@@ -235,7 +239,7 @@ def _op_gen(op: tuple, chunks):
             yield ch if take == ch.num_rows else ch.slice(0, take)
             remaining -= take
             if remaining <= 0:
-                return                      # stops reading upstream early
+                return  # stops reading upstream early
     else:
         raise ValueError(f"unknown op {kind!r}")
 
@@ -250,8 +254,7 @@ def _source_chunks(src: tuple):
     kind = src[0]
     if kind == "range":
         _, path, start, end, header, types, delim, chunk_size, usecols = src
-        return pio.iter_range_chunks(path, start, end, header, types, delim,
-                                     chunk_size, usecols)
+        return pio.iter_range_chunks(path, start, end, header, types, delim, chunk_size, usecols)
     if kind == "partition":
         return src[1].iter_chunks()
     raise ValueError(f"unknown source {kind!r}")
@@ -268,8 +271,9 @@ def _key_hashes(ch: Chunk, keys: list[str]) -> list[int]:
     return [stable_hash(t) for t in zip(*kc)]
 
 
-def _shuffle_rows(chunks, keys, nb: int, sink: BucketSink, chunk_size: int,
-                  offset: int = 0) -> list[str]:
+def _shuffle_rows(
+    chunks, keys, nb: int, sink: BucketSink, chunk_size: int, offset: int = 0
+) -> list[str]:
     """Hash-partition rows into nb buckets (keys=None -> round-robin)."""
     columns: list[str] | None = None
     acc: list[dict | None] = [None] * nb
@@ -329,13 +333,12 @@ def _agg_map(chunks, keys, specs, nb: int, sink: BucketSink, env: dict):
     for ch in chunks:
         partial_aggregate(ch, keys, specs, into=merged)
         if budget and len(merged) * entry > budget // 2:
-            emit()                         # map-side spill of the combiner table
+            emit()  # map-side spill of the combiner table
     emit()
 
 
 # ----------------------------- stage entry point -----------------------
-def stage_task(src: tuple, ops: list, sink_spec: tuple, env: dict, tag: str,
-               index: int = 0):
+def stage_task(src: tuple, ops: list, sink_spec: tuple, env: dict, tag: str, index: int = 0):
     """Run  source -> ops -> sink  for one partition."""
     chunks = _apply_ops(_source_chunks(src), ops)
     kind = sink_spec[0]
@@ -382,7 +385,7 @@ def sub_hash(h: int, k: int) -> int:
 
 def _emit_agg(acc: dict, keys, specs, chunk_size: int, sink: CollectSink):
     names = list(keys) + [o for o, _c, _f in specs]
-    if not keys and not acc:                   # global aggregate over zero rows
+    if not keys and not acc:  # global aggregate over zero rows
         acc = {(): [init_state(f) for _o, _c, f in specs]}
     cols = {n: [] for n in names}
     cnt, emitted = 0, False
@@ -403,7 +406,7 @@ def _merge_pairs(pairs, fns, acc: dict):
     for kt, st in pairs:
         cur = acc.get(kt)
         if cur is None:
-            acc[kt] = [list(s) for s in st]    # copy: never mutate map outputs
+            acc[kt] = [list(s) for s in st]  # copy: never mutate map outputs
         else:
             for j, f in enumerate(fns):
                 merge_into(cur[j], st[j], f)
@@ -415,13 +418,13 @@ def reduce_agg_task(blocks: list, keys, specs, env: dict, tag: str, pid: int = 0
     budget = env.get("task_budget") if env["files"] else None
     sink = CollectSink(env, tag)
     try:
-        if budget and total > budget and keys:     # no keys => O(1) state, never spill
+        if budget and total > budget and keys:  # no keys => O(1) state, never spill
             k = max(2, math.ceil(total / budget))
             paths = [new_path(env, f"{tag}-g{i}") for i in range(k)]
             fhs = [open(p, "wb") for p in paths]
             bufs: list[list] = [[] for _ in range(k)]
             entry = _ENTRY_BASE + _ENTRY_PER_KEY * len(keys) + _ENTRY_PER_AGG * len(specs)
-            max_buffered = max(64, budget // entry)     # total across ALL sub-buffers
+            max_buffered = max(64, budget // entry)  # total across ALL sub-buffers
             buffered = 0
 
             def flush_all():
@@ -442,14 +445,14 @@ def reduce_agg_task(blocks: list, keys, specs, env: dict, tag: str, pid: int = 0
             flush_all()
             for fh in fhs:
                 fh.close()
-            for p in paths:                    # one sub-bucket in memory at a time
+            for p in paths:  # one sub-bucket in memory at a time
                 acc: dict = {}
                 for pairs in iter_pickles(p):
                     _merge_pairs(pairs, fns, acc)
                 if acc:
                     _emit_agg(acc, keys, specs, env["chunk_size"], sink)
                 _rm(p)
-            if sink.nrows == 0:                    # nothing at all: emit schema chunk once
+            if sink.nrows == 0:  # nothing at all: emit schema chunk once
                 _emit_agg({}, keys, specs, env["chunk_size"], sink)
         else:
             acc = {}
@@ -468,8 +471,17 @@ def join_schema(lcols: list[str], rcols: list[str], on: list[str]):
     return list(lcols) + list(rename.values()), rename
 
 
-def _join_inmem(left_chunks, right_chunks, lcols, rcols, on, how, chunk_size,
-                sink: CollectSink, swap: bool = False):
+def _join_inmem(
+    left_chunks,
+    right_chunks,
+    lcols,
+    rcols,
+    on,
+    how,
+    chunk_size,
+    sink: CollectSink,
+    swap: bool = False,
+):
     """Execute hash join in memory.
 
     If ``swap=True`` (only valid for ``how == 'inner'``), ``left_chunks`` is the
@@ -518,8 +530,11 @@ def _join_inmem(left_chunks, right_chunks, lcols, rcols, on, how, chunk_size,
                 col = pch.columns[c]
                 out[c] = [col[i] for i in pidx]
             for name, col in rout:
-                out[name] = ([col[j] for j in bidx] if how == "inner"
-                             else [col[j] if j is not None else None for j in bidx])
+                out[name] = (
+                    [col[j] for j in bidx]
+                    if how == "inner"
+                    else [col[j] if j is not None else None for j in bidx]
+                )
         sink.add(Chunk(out, len(pidx)))
 
     for pch in left_chunks:
@@ -550,7 +565,7 @@ def _join_inmem(left_chunks, right_chunks, lcols, rcols, on, how, chunk_size,
     if track_right:
         unmatched = [j for j in range(build.num_rows) if j not in matched_r]
         for start in range(0, len(unmatched), chunk_size):
-            batch = unmatched[start:start + chunk_size]
+            batch = unmatched[start : start + chunk_size]
             out = {}
             for c in lcols:
                 if c in on:
@@ -567,8 +582,19 @@ def _join_inmem(left_chunks, right_chunks, lcols, rcols, on, how, chunk_size,
         sink.add(Chunk.empty(out_cols))
 
 
-def broadcast_join_task(src: tuple, ops: list, build_parts: list, lcols, rcols,
-                        on, how, swap: bool, env: dict, tag: str, pid: int = 0):
+def broadcast_join_task(
+    src: tuple,
+    ops: list,
+    build_parts: list,
+    lcols,
+    rcols,
+    on,
+    how,
+    swap: bool,
+    env: dict,
+    tag: str,
+    pid: int = 0,
+):
     """Streaming map-side broadcast hash join (zero shuffle on probe side)."""
     sink = CollectSink(env, tag)
     try:
@@ -590,11 +616,29 @@ def broadcast_join_task(src: tuple, ops: list, build_parts: list, lcols, rcols,
         first = next(probe_it, None)
         if first is None:
             if not swap and lcols is not None:
-                _join_inmem([], build_chunks, lcols, rcols or [], on, how,
-                            env["chunk_size"], sink, swap=False)
+                _join_inmem(
+                    [],
+                    build_chunks,
+                    lcols,
+                    rcols or [],
+                    on,
+                    how,
+                    env["chunk_size"],
+                    sink,
+                    swap=False,
+                )
             elif swap and rcols is not None:
-                _join_inmem([], build_chunks, lcols or [], rcols, on, how,
-                            env["chunk_size"], sink, swap=True)
+                _join_inmem(
+                    [],
+                    build_chunks,
+                    lcols or [],
+                    rcols,
+                    on,
+                    how,
+                    env["chunk_size"],
+                    sink,
+                    swap=True,
+                )
             else:
                 sink.add(Chunk.empty(lcols or rcols or []))
         else:
@@ -612,8 +656,9 @@ def broadcast_join_task(src: tuple, ops: list, build_parts: list, lcols, rcols,
                 yield first
                 yield from probe_it
 
-            _join_inmem(_chained(), build_chunks, lcols, rcols, on, how,
-                        env["chunk_size"], sink, swap=swap)
+            _join_inmem(
+                _chained(), build_chunks, lcols, rcols, on, how, env["chunk_size"], sink, swap=swap
+            )
     except BaseException:
         sink.abort()
         raise
@@ -640,21 +685,22 @@ def _grace_split_rows(blocks, on, k: int, env: dict, tag: str) -> list[str]:
     return paths
 
 
-def reduce_join_task(lblocks: list, rblocks: list, lcols, rcols, on, how,
-                     env: dict, tag: str, pid: int = 0):
+def reduce_join_task(
+    lblocks: list, rblocks: list, lcols, rcols, on, how, env: dict, tag: str, pid: int = 0
+):
     budget = env.get("task_budget") if env["files"] else None
     rbytes = sum(b.nbytes for b in rblocks)
     cs = env["chunk_size"]
     sink = CollectSink(env, tag)
     try:
-        if budget and rbytes > budget:           # Grace hash join
+        if budget and rbytes > budget:  # Grace hash join
             k = max(2, math.ceil(rbytes / budget))
             lp = _grace_split_rows(lblocks, on, k, env, tag + "L")
             rp = _grace_split_rows(rblocks, on, k, env, tag + "R")
             for a, b in zip(lp, rp):
-                _join_inmem(iter_pickles(a), list(iter_pickles(b)),
-                            lcols, rcols, on, how, cs, sink)
-                _rm(a); _rm(b)
+                _join_inmem(iter_pickles(a), list(iter_pickles(b)), lcols, rcols, on, how, cs, sink)
+                _rm(a)
+                _rm(b)
         else:
             left = (ch for blk in lblocks for ch in blk.iter_items())
             right = [ch for blk in rblocks for ch in blk.iter_items()]
@@ -678,8 +724,9 @@ def reduce_concat_task(blocks: list, env: dict, tag: str, pid: int = 0):
 
 
 # ----------------------------- distinct --------------------------------
-def _distinct_map(chunks, subset: list[str] | None, nb: int, sink: BucketSink,
-                  env: dict) -> list[str]:
+def _distinct_map(
+    chunks, subset: list[str] | None, nb: int, sink: BucketSink, env: dict
+) -> list[str]:
     """Map-side deduplication into nb hash buckets, bounded by task_budget."""
     columns: list[str] | None = None
     seen: dict[tuple, tuple] = {}  # key_tuple -> row_tuple
@@ -704,8 +751,7 @@ def _distinct_map(chunks, subset: list[str] | None, nb: int, sink: BucketSink,
             if subset is not None:
                 missing = [k for k in subset if k not in ch.columns]
                 if missing:
-                    raise KeyError(
-                        f"Unknown distinct column(s) {missing}; have {columns}")
+                    raise KeyError(f"Unknown distinct column(s) {missing}; have {columns}")
         if ch.num_rows == 0:
             continue
         kcols = subset if subset is not None else columns
@@ -734,8 +780,9 @@ def _emit_distinct_rows(rows_iter, cols: list[str], chunk_size: int, sink: Colle
         sink.add(Chunk(buf, cnt))
 
 
-def reduce_distinct_task(blocks: list, cols: list[str], subset: list[str] | None,
-                         env: dict, tag: str, pid: int = 0):
+def reduce_distinct_task(
+    blocks: list, cols: list[str], subset: list[str] | None, env: dict, tag: str, pid: int = 0
+):
     budget = env.get("task_budget") if env["files"] else None
     total = sum(b.nbytes for b in blocks)
     cs = env["chunk_size"]
@@ -810,6 +857,7 @@ def reduce_distinct_task(blocks: list, cols: list[str], subset: list[str] | None
 # ----------------------------- sort & top-n ----------------------------
 class _Desc:
     """Wrapper that reverses comparison order for descending sort keys."""
+
     __slots__ = ("v",)
 
     def __init__(self, v):
@@ -822,8 +870,9 @@ class _Desc:
         return isinstance(other, _Desc) and self.v == other.v
 
 
-def _sort_key_tuple(row_vals: tuple, kidx: list[int], ascending: list[bool],
-                    nulls_first: bool = False) -> tuple:
+def _sort_key_tuple(
+    row_vals: tuple, kidx: list[int], ascending: list[bool], nulls_first: bool = False
+) -> tuple:
     """Build a comparable tuple with NULLs last (or first) and per-column direction."""
     null_tag = (-1, 0) if nulls_first else (1, 0)
     parts = []
@@ -838,19 +887,26 @@ def _sort_key_tuple(row_vals: tuple, kidx: list[int], ascending: list[bool],
     return tuple(parts)
 
 
-def _rows_to_chunks(rows: list[tuple], cols: list[str], chunk_size: int,
-                    sink: CollectSink):
+def _rows_to_chunks(rows: list[tuple], cols: list[str], chunk_size: int, sink: CollectSink):
     if not rows:
         sink.add(Chunk.empty(cols))
         return
     for start in range(0, len(rows), chunk_size):
-        batch = rows[start:start + chunk_size]
+        batch = rows[start : start + chunk_size]
         d = {c: [r[ci] for r in batch] for ci, c in enumerate(cols)}
         sink.add(Chunk(d, len(batch)))
 
 
-def topn_map_task(src: tuple, ops: list, keys: list[str], ascending: list[bool],
-                  n: int, env: dict, tag: str, pid: int = 0):
+def topn_map_task(
+    src: tuple,
+    ops: list,
+    keys: list[str],
+    ascending: list[bool],
+    n: int,
+    env: dict,
+    tag: str,
+    pid: int = 0,
+):
     """Bounded O(n)-memory heap Top-N over a single partition."""
     chunks = _apply_ops(_source_chunks(src), ops)
     rev_asc = [not a for a in ascending]
@@ -882,9 +938,15 @@ def topn_map_task(src: tuple, ops: list, keys: list[str], ascending: list[bool],
     return cols or [], rows
 
 
-def _external_sort_rows(rows_iter, cols: list[str], keys: list[str],
-                        ascending: list[bool], env: dict, tag: str,
-                        sink: CollectSink):
+def _external_sort_rows(
+    rows_iter,
+    cols: list[str],
+    keys: list[str],
+    ascending: list[bool],
+    env: dict,
+    tag: str,
+    sink: CollectSink,
+):
     """Budgeted k-way external merge sort over an iterator of row tuples."""
     kidx = [cols.index(k) for k in keys]
     budget = env.get("task_budget") if env["files"] else None
@@ -902,7 +964,7 @@ def _external_sort_rows(rows_iter, cols: list[str], keys: list[str],
         p = new_path(env, f"{tag}-run{len(run_paths)}")
         with open(p, "wb") as fh:
             for start in range(0, len(run), cs):
-                pickle.dump(run[start:start + cs], fh, _PROTO)
+                pickle.dump(run[start : start + cs], fh, _PROTO)
         run_paths.append(p)
         run, run_bytes = [], 0
 
@@ -920,6 +982,7 @@ def _external_sort_rows(rows_iter, cols: list[str], keys: list[str],
 
     flush_run()
     try:
+
         def _iter_run(path: str):
             for batch in iter_pickles(path):
                 yield from batch
@@ -941,8 +1004,9 @@ def _external_sort_rows(rows_iter, cols: list[str], keys: list[str],
             _rm(p)
 
 
-def sort_local_task(src: tuple, ops: list, keys: list[str], ascending: list[bool],
-                    env: dict, tag: str, pid: int = 0):
+def sort_local_task(
+    src: tuple, ops: list, keys: list[str], ascending: list[bool], env: dict, tag: str, pid: int = 0
+):
     """Sort a single partition using budgeted external merge sort."""
     sink = CollectSink(env, tag)
     try:
@@ -966,9 +1030,11 @@ def sort_local_task(src: tuple, ops: list, keys: list[str], ascending: list[bool
         if first_row is None:
             sink.add(Chunk.empty(cols or []))
         else:
+
             def _all_rows():
                 yield first_row
                 yield from rows_gen
+
             _external_sort_rows(_all_rows(), cols, keys, ascending, env, tag, sink)
     except BaseException:
         sink.abort()
@@ -976,8 +1042,9 @@ def sort_local_task(src: tuple, ops: list, keys: list[str], ascending: list[bool
     return sink.finish(pid)
 
 
-def sample_keys_task(part: Partition, keys: list[str], ascending: list[bool],
-                     max_samples: int = 64):
+def sample_keys_task(
+    part: Partition, keys: list[str], ascending: list[bool], max_samples: int = 64
+):
     """Reservoir/stride sample of sort keys from one partition for range splitting."""
     samples: list[tuple] = []
     cols: list[str] | None = None
@@ -1003,11 +1070,18 @@ def sample_keys_task(part: Partition, keys: list[str], ascending: list[bool],
     return cols or [], samples
 
 
-def range_partition_task(part: Partition, cols: list[str], keys: list[str],
-                         ascending: list[bool], splitters: list[tuple],
-                         env: dict, tag: str):
+def range_partition_task(
+    part: Partition,
+    cols: list[str],
+    keys: list[str],
+    ascending: list[bool],
+    splitters: list[tuple],
+    env: dict,
+    tag: str,
+):
     """Partition one Partition into len(splitters)+1 ordered range buckets."""
     import bisect
+
     nb = len(splitters) + 1
     sink = BucketSink(nb, env, tag)
     kidx = [cols.index(k) for k in keys]
@@ -1039,11 +1113,19 @@ def range_partition_task(part: Partition, cols: list[str], keys: list[str],
         raise
 
 
-def reduce_sort_task(blocks: list, cols: list[str], keys: list[str],
-                     ascending: list[bool], env: dict, tag: str, pid: int = 0):
+def reduce_sort_task(
+    blocks: list,
+    cols: list[str],
+    keys: list[str],
+    ascending: list[bool],
+    env: dict,
+    tag: str,
+    pid: int = 0,
+):
     """Sort-merge one range bucket using budgeted external merge sort."""
     sink = CollectSink(env, tag)
     try:
+
         def _row_iter():
             for blk in blocks:
                 for ch in blk.iter_items():
@@ -1056,9 +1138,11 @@ def reduce_sort_task(blocks: list, cols: list[str], keys: list[str],
         if first_row is None:
             sink.add(Chunk.empty(cols))
         else:
+
             def _all_rows():
                 yield first_row
                 yield from rows_gen
+
             _external_sort_rows(_all_rows(), cols, keys, ascending, env, tag, sink)
     except BaseException:
         sink.abort()

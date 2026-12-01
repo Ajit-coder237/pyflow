@@ -1,4 +1,5 @@
 """Local task scheduler: process or thread pool, retries, and crash recovery."""
+
 from __future__ import annotations
 import multiprocessing as mp
 import traceback
@@ -28,10 +29,9 @@ class LocalScheduler:
     os._exit) breaks a ProcessPoolExecutor; we rebuild the pool and retry the
     tasks that were lost instead of failing the whole job."""
 
-    shared_fs = True       # workers and driver see the same filesystem
+    shared_fs = True  # workers and driver see the same filesystem
 
-    def __init__(self, n_workers: int = 4, use_processes: bool = True,
-                 max_retries: int = 2):
+    def __init__(self, n_workers: int = 4, use_processes: bool = True, max_retries: int = 2):
         self.n_workers = max(1, int(n_workers))
         self.use_processes = use_processes
         self.max_retries = max_retries
@@ -43,7 +43,8 @@ class LocalScheduler:
             if self.use_processes:
                 # 'spawn': fork after threads/sockets exist is unsafe
                 self._executor = ProcessPoolExecutor(
-                    max_workers=self.n_workers, mp_context=mp.get_context("spawn"))
+                    max_workers=self.n_workers, mp_context=mp.get_context("spawn")
+                )
             else:
                 self._executor = ThreadPoolExecutor(max_workers=self.n_workers)
         return self._executor
@@ -75,7 +76,7 @@ class LocalScheduler:
                 except BrokenProcessPool:
                     broken = True
                     attempts[t.id] += 1
-                    if attempts[t.id] <= self.max_retries + 1:   # pool loss is not the task's fault
+                    if attempts[t.id] <= self.max_retries + 1:  # pool loss is not the task's fault
                         retry.append(t)
                     else:
                         results[t.id] = TaskResult(t.id, False, error=traceback.format_exc())

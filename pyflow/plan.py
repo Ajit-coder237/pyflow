@@ -1,4 +1,5 @@
 """Logical plan nodes. Wide nodes trigger a shuffle stage; Limit is a barrier."""
+
 from __future__ import annotations
 from typing import Callable
 
@@ -27,8 +28,13 @@ class PlanNode:
 class ScanCSV(PlanNode):
     name = "ScanCSV"
 
-    def __init__(self, path: str, chunk_size: int | None = None, delimiter: str = ",",
-                 multiline: bool | None = None):
+    def __init__(
+        self,
+        path: str,
+        chunk_size: int | None = None,
+        delimiter: str = ",",
+        multiline: bool | None = None,
+    ):
         super().__init__()
         self.path, self.chunk_size, self.delimiter = path, chunk_size, delimiter
         self.multiline = multiline
@@ -91,11 +97,13 @@ class Limit(PlanNode):
 
 class GroupByAggregate(PlanNode):
     """specs: list of (output_name, input_column or '*', function)."""
+
     name = "GroupByAggregate"
     is_wide = True
 
-    def __init__(self, child, keys: list[str], specs: list[tuple[str, str, str]],
-                 num_partitions: int):
+    def __init__(
+        self, child, keys: list[str], specs: list[tuple[str, str, str]], num_partitions: int
+    ):
         super().__init__(child)
         self.keys, self.specs, self.num_partitions = keys, specs, num_partitions
 
@@ -113,7 +121,8 @@ class Join(PlanNode):
         self.on = [on] if isinstance(on, str) else list(on)
         if how not in ("inner", "left", "right", "outer"):
             raise ValueError(
-                f"Unsupported join type {how!r}; use 'inner', 'left', 'right', or 'outer'")
+                f"Unsupported join type {how!r}; use 'inner', 'left', 'right', or 'outer'"
+            )
         self.how, self.num_partitions = how, num_partitions
 
     def label(self):
@@ -136,8 +145,13 @@ class Sort(PlanNode):
     name = "Sort"
     is_wide = True
 
-    def __init__(self, child, keys: list[str], ascending: list[bool] | bool = True,
-                 num_partitions: int | None = None):
+    def __init__(
+        self,
+        child,
+        keys: list[str],
+        ascending: list[bool] | bool = True,
+        num_partitions: int | None = None,
+    ):
         super().__init__(child)
         self.keys = [keys] if isinstance(keys, str) else list(keys)
         if isinstance(ascending, bool):
@@ -149,8 +163,7 @@ class Sort(PlanNode):
         self.num_partitions = num_partitions
 
     def label(self):
-        dirs = ", ".join(
-            f"{k} {'ASC' if a else 'DESC'}" for k, a in zip(self.keys, self.ascending))
+        dirs = ", ".join(f"{k} {'ASC' if a else 'DESC'}" for k, a in zip(self.keys, self.ascending))
         return f"Sort({dirs})  [external-merge]"
 
 
@@ -163,8 +176,7 @@ class TopN(PlanNode):
         self.keys, self.ascending, self.n = keys, ascending, n
 
     def label(self):
-        dirs = ", ".join(
-            f"{k} {'ASC' if a else 'DESC'}" for k, a in zip(self.keys, self.ascending))
+        dirs = ", ".join(f"{k} {'ASC' if a else 'DESC'}" for k, a in zip(self.keys, self.ascending))
         return f"TopN({dirs}, limit={self.n})  [bounded-heap]"
 
 
@@ -172,8 +184,7 @@ class Distinct(PlanNode):
     name = "Distinct"
     is_wide = True
 
-    def __init__(self, child, subset: list[str] | None = None,
-                 num_partitions: int | None = None):
+    def __init__(self, child, subset: list[str] | None = None, num_partitions: int | None = None):
         super().__init__(child)
         self.subset = list(subset) if subset is not None else None
         self.num_partitions = num_partitions

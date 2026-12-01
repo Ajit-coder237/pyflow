@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Plain-language technical guide covering the public API, execution flow, module map,
+  measured progress, and known limitations.
+- Preflight memory sizing now reports calibrated low/high peak estimates, dominant stage
+  components, and a distinct `UNCERTAIN` verdict when the budget overlaps the estimate.
+- Outer-join sizing handles a fully sampled small dimension without scaling its unmatched
+  sample rows with the sampled fact side; estimate confidence now reflects range width.
+- `DataFrame.stats()` offers exact or HyperLogLog distinct counts, and sampled preflight
+  can request a full-plan cardinality pass with `stats=True`.
+- `benchmarks/calibrate_preflight.py` compares sampled predictions with full thread-mode
+  collection peaks across representative plan shapes and sample fractions, and supports a
+  frozen `--holdout` matrix for wide strings, Zipf keys, chunk sizes, and process mode.
 - Open-source project scaffolding: MIT license, contributing guide, code of conduct, security
   policy, issue and pull-request templates, CI and release workflows.
 
