@@ -129,3 +129,33 @@ group-by and **4.41×** on 4 workers for skewed join before IPC/pickle serializa
 Fusing `sort().limit(20)` into a bounded-heap `TopN` cuts wall time by **3.14×**
 (5.49 s → 1.75 s) and reduces peak RSS (284 MB → 258 MB). Predicate pushdown lowers
 peak RSS on `join_filter` (255 MB → 238 MB) by filtering before the shuffle.
+
+## E8 — Preflight memory calibration (Windows, Python 3.13.5, 50k rows)
+
+`python benchmarks/calibrate_preflight.py` compared the sampled estimator against a full
+thread-mode `DataFrame.collect()` measured with `tracemalloc`. The run used 8 logical CPUs,
+but configured one in-process worker. Estimates were stable across 1%, 2%, and 5% samples:
+the 12-shape calibration test passed its criteria of at least 11/12 actual peaks inside the
+reported range, at least 10/12 point estimates within 2× of actual, all estimates within
+35% across sample fractions, and no false `OPTIMAL` verdicts.
+
+| plan shape | estimate / actual at 2% |
+|---|---:|
+| scan | 0.91× |
+| filter | 0.91× |
+| project | 1.04× |
+| low-cardinality group-by | 1.67× |
+| high-cardinality group-by | 0.50× |
+| broadcast join | 0.89× |
+| shuffle join | 0.88× |
+| sort | 0.90× |
+| Top-N | 1.31× |
+| distinct | 1.31× |
+| filter → join → group-by | 1.02× |
+| skewed join | 1.02× |
+
+These are analytical estimates of Python heap peaks for the local backend, not process RSS
+or a memory cap. Workload shape still matters: high-cardinality group-by is the least
+accurate point estimate in this matrix, and users should treat the reported interval as the more
+conservative sizing signal. `DataFrame.preflight(stats=True)` additionally performs a full
+cardinality pass for group-by keys.

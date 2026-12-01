@@ -115,7 +115,9 @@ df.join(dept, on="department").filter(df["age"] > 25).explain()
 
 `preflight()` reports execution barriers, static schema issues, and risky callable code without
 executing tasks. Pass a positive `sample_fraction` to execute a deterministic micro-sample in a
-temporary directory and estimate peak memory. Configure optional JSONL execution telemetry with
+temporary directory and estimate peak memory with a range and dominant component. Use
+`stats=True` to scan full-plan grouping keys for exact cardinality when a more reliable estimate
+is worth the additional I/O. Configure optional JSONL execution telemetry with
 `PyFlowConfig(telemetry_path="runs.jsonl")`; sampled preflight runs never write telemetry.
 For a local Hugging Face review of the findings and UDF source, install `pip install "pyflow[ai]"`.
 The first audit may download the configured model if it is not already cached.
@@ -124,6 +126,10 @@ The first audit may download the configured model if it is not already cached.
 report = df.preflight(sample_fraction=0.01, ai_audit=True)
 print(report.summary())
 ```
+
+`DataFrame.stats(columns, approx=True)` returns approximate distinct counts by default. Run
+`python benchmarks/calibrate_preflight.py` to compare sampled estimates with full thread-mode
+collection peaks on the local machine.
 
 ## How it works
 

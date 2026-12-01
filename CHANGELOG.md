@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Preflight memory sizing now reports calibrated low/high peak estimates, dominant stage
+  components, and a distinct `UNCERTAIN` verdict when the budget overlaps the estimate.
+- `DataFrame.stats()` offers exact or HyperLogLog distinct counts, and sampled preflight
+  can request a full-plan cardinality pass with `stats=True`.
+- `benchmarks/calibrate_preflight.py` compares sampled predictions with full thread-mode
+  collection peaks across representative plan shapes and sample fractions.
 - Open-source project scaffolding: MIT license, contributing guide, code of conduct, security
   policy, issue and pull-request templates, CI and release workflows.
 

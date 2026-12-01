@@ -17,6 +17,7 @@ from .preflight import (
     PreflightReport, _auto_config_with_report, analyze_plan_static, extract_udf_sources,
     run_sample_preflight,
 )
+from .stats import HyperLogLog
 from . import config as _config_module
 
 # ----------------------------- default engine --------------------------
@@ -146,7 +147,8 @@ class DataFrame:
     drop_duplicates = distinct
 
     def preflight(self, sample_fraction: float = 0.0, ai_audit: bool = False,
-                  config: PyFlowConfig | None = None) -> PreflightReport:
+                  config: PyFlowConfig | None = None,
+                  stats: bool = False) -> PreflightReport:
         """Inspect the plan statically, optionally running a bounded CSV sample."""
         if isinstance(sample_fraction, bool) or not isinstance(sample_fraction, (int, float)):
             raise TypeError("sample_fraction must be a number between 0.0 and 1.0")
@@ -156,8 +158,10 @@ class DataFrame:
 
         cfg = config or self._get_config()
         report = (
-            run_sample_preflight(self._plan, cfg, sample_fraction)
-            if sample_fraction > 0.0
+            run_sample_preflight(
+                self._plan, cfg, sample_fraction or 0.02, stats=stats
+            )
+            if sample_fraction > 0.0 or stats
             else analyze_plan_static(self._plan, cfg)
         )
         if ai_audit:
@@ -182,6 +186,42 @@ class DataFrame:
         )
         self._last_preflight_report = report
         return recommended
+
+    def stats(self, columns, approx: bool = True) -> dict[str, int]:
+        """Count distinct non-null values in selected columns using HLL by default."""
+        if isinstance(columns, str):
+            columns = [columns]
+        else:
+            columns = list(columns)
+        if not columns or any(not isinstance(column, str) or not column for column in columns):
+            raise ValueError("stats() requires one or more non-empty column names")
+        if not isinstance(approx, bool):
+            raise TypeError("approx must be a bool")
+
+        sketches = {column: HyperLogLog() for column in columns}
+        exact_values = {column: set() for column in columns} if not approx else None
+        parts = []
+        engine = Executor(config=self._get_config().copy())
+        try:
+            parts = engine.eval(Project(self._plan, columns))
+            for part in parts:
+                for chunk in part.iter_chunks():
+                    for column in columns:
+                        for value in chunk.columns[column]:
+                            if value is None:
+                                continue
+                            if approx:
+                                sketches[column].add(value)
+                            else:
+                                exact_values[column].add(value)
+        finally:
+            for part in parts:
+                part.remove_files()
+            engine.close()
+
+        if approx:
+            return {column: sketch.count() for column, sketch in sketches.items()}
+        return {column: len(values) for column, values in exact_values.items()}
 
     # ---- actions -----------------------------------------------------
     def _get_config(self):
@@ -240,10 +280,11 @@ class GroupByFrame:
         specs = normalize_specs(spec, named)
         clash = [o for o, _c, _f in specs if o in self.keys]
         if clash:
-            raise ValueError(f"Output column(s) {clash} collide with group-by keys; "
-                             "use named aggregation, e.g. agg(avg=('salary','mean'))")
-        return DataFrame(
-            GroupByAggregate(self.df._plan, self.keys, specs, None), self.df._config)
+            raise ValueError(
+                f"Output column(s) {clash} collide with group-by keys; "
+                "use named aggregation, e.g. agg(avg=('salary','mean'))"
+            )
+        return DataFrame(GroupByAggregate(self.df._plan, self.keys, specs, None), self.df._config)
 
     def count(self) -> DataFrame:
         """Rows per group, in a column named 'count'."""
