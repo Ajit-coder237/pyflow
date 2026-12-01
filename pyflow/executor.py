@@ -242,6 +242,84 @@ class Executor:
         self._stage = 0
         self._scan_cache: dict = {}
         self._headers: dict = {}
+        self.last_preflight_report = None
+        self._preflight_plan: PlanNode | None = None
+        self._preflight_cache_key = None
+
+    def _preflight_key(self, root: PlanNode):
+        sources = []
+        pending = [root]
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, ScanCSV):
+                try:
+                    stat = os.stat(node.path)
+                    stamp = (stat.st_size, stat.st_mtime_ns)
+                except OSError:
+                    stamp = None
+                sources.append((os.path.abspath(node.path), node.delimiter, stamp))
+            pending.extend(node.children)
+        return (id(root), tuple(sources), repr(self.config))
+
+    def preflight(self, root: PlanNode):
+        """Analyze a job before execution, optionally using a bounded sample."""
+        from .preflight import analyze_plan_static, run_sample_preflight
+
+        fraction = self.config.preflight_sample_fraction
+        sample_config = self.config.copy(preflight_enabled=False, telemetry_path=None)
+        report = analyze_plan_static(root, sample_config)
+        if report.blocking_issues or fraction <= 0.0:
+            pass
+        else:
+            report = run_sample_preflight(root, sample_config, fraction)
+        self.last_preflight_report = report
+        self._preflight_plan = root
+        self._preflight_cache_key = self._preflight_key(root)
+        return report
+
+    def require_preflight(self, root: PlanNode):
+        """Run and enforce the configured preflight policy, returning its report."""
+        self._ensure_preflight(root)
+        return self.last_preflight_report
+
+    def run_tasks(self, tasks: list[Task]):
+        """Dispatch independent stage tasks through this executor's scheduler."""
+        return self.scheduler.run(tasks)
+
+    def _ensure_preflight(self, root: PlanNode) -> None:
+        if not self.config.preflight_enabled:
+            return
+        from .preflight import PreflightBlockedError
+
+        cache_key = self._preflight_key(root)
+        if (
+            self._preflight_plan is root
+            and self._preflight_cache_key == cache_key
+            and self.last_preflight_report is not None
+        ):
+            report = self.last_preflight_report
+        else:
+            report = self.preflight(root)
+
+        blockers = list(report.blocking_issues)
+        if report.sizing_verdict == "TOO_SMALL":
+            blockers.append(
+                "The estimated working set exceeds the configured per-worker memory budget."
+            )
+        elif report.sizing_verdict == "UNCERTAIN" and self.config.preflight_block_on_uncertain:
+            blockers.append(
+                "The memory estimate is too uncertain to approve execution under the current policy."
+            )
+        elif report.sizing_verdict == "STATIC_ONLY" and self.config.preflight_require_sizing:
+            blockers.append(
+                "Resource sizing could not be completed; configure a memory budget and a supported sample source."
+            )
+        if blockers:
+            raise PreflightBlockedError(report, blockers)
 
     # ---- environment passed to every task ----------------------------
     def _task_budget(self):
@@ -273,6 +351,7 @@ class Executor:
 
     # ---- public entry points -----------------------------------------
     def eval(self, root: PlanNode) -> list[Partition]:
+        self._ensure_preflight(root)
         stats_start = len(self.stats)
         strategy_start = len(self._join_strategies)
         optimized = root
@@ -298,6 +377,7 @@ class Executor:
         return parts
 
     def count(self, root: PlanNode) -> int:
+        self._ensure_preflight(root)
         stats_start = len(self.stats)
         strategy_start = len(self._join_strategies)
         optimized = root

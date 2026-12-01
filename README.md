@@ -63,6 +63,8 @@ cross-platform testing, focused bug fixes, and reproducible benchmark reports.
 ## Table of contents
 
 - [Features](#features)
+- [PyFlow MLlib](#pyflow-mllib-experimental)
+- [Preflight execution gate](#preflight-execution-gate)
 - [Quick start](#quick-start)
 - [Usage](#usage)
 - [How it works](#how-it-works)
@@ -81,6 +83,8 @@ cross-platform testing, focused bug fixes, and reproducible benchmark reports.
 
 - **Lazy DataFrame API**: `filter`, `select`, `map`, `with_column`, `join` (inner/left/right/outer), `groupby().agg()`, `sort()`, `distinct()`, `limit`, `repartition`, `explain()`, `preflight()`, `to_pandas()`.
 - **Preflight advisor**: inspects the optimized DAG and UDF source statically, with optional bounded sampling for memory sizing.
+- **Preflight execution gate**: can block full jobs on invalid schemas, inaccessible sources, and insufficient or uncertain resource estimates.
+- **Experimental PyFlow MLlib**: native CART and Random Forest classification, with independent tree-training tasks dispatched through the PyFlow scheduler.
 - **Fused streaming pipelines**: narrow operations run chunk by chunk on workers.
 - **Parallel CSV scan**: byte-range splits with file-wide type inference.
 - **Column pruning**: only the columns a query needs are parsed, including through joins.
@@ -91,7 +95,7 @@ cross-platform testing, focused bug fixes, and reproducible benchmark reports.
 - **Budgeted spilling**: Grace-style hash partitioning and external merge sort under a memory budget.
 - **Schedulers**: thread pool, process pool, or TCP workers, with retries and crash recovery.
 - **SQL NULL semantics** in joins and aggregates.
-- **Well tested**: 208 tests, including randomized comparison against reference
+- **Well tested**: 241 tests, including randomized comparison against reference
   implementations and fault injection ([docs/VALIDATION.md](docs/VALIDATION.md)).
 
 ## Usage
@@ -140,6 +144,50 @@ print(report.summary())
 collection peaks on the local machine. After freezing estimator changes, run
 `python benchmarks/calibrate_preflight.py --holdout` once to evaluate independent wide-string,
 Zipf-skew, chunk-size, and process-mode workloads.
+
+## PyFlow MLlib (experimental)
+
+PyFlow MLlib 0.1 provides a native Random Forest classifier without a scikit-learn or
+NumPy runtime dependency. It supports CART/Gini trees, bootstrap sampling, random feature
+subsets, scheduler-backed tree training, prediction, classification metrics, and feature
+importance. The first release collects the training DataFrame on the driver and parallelizes
+independent tree fitting; it is not yet partitioned or out-of-core model training.
+
+See [docs/MLLIB.md](docs/MLLIB.md) for the API, example, test coverage, and limitations.
+
+~~~python
+from pyflow import DataFrame, Executor, PyFlowConfig
+from pyflow.ml import Pipeline, RandomForestClassifier
+
+config = PyFlowConfig(
+    n_workers=4,
+    use_processes=True,
+    memory_budget_bytes=256 << 20,
+    preflight_enabled=True,
+)
+data = DataFrame.read_csv("training.csv")
+pipeline = Pipeline(stages=[
+    RandomForestClassifier(n_estimators=24, max_depth=8, seed=42)
+])
+with Executor(config=config) as engine:
+    model = pipeline.fit(
+        data, label_col="target", feature_cols=["feature_a", "feature_b"],
+        engine=engine, test_size=0.2,
+    )
+    print(model.evaluate())
+    predictions = model.transform(data, engine=engine)
+~~~
+
+## Preflight execution gate
+
+The gate is opt-in for backward compatibility. Enable it on the PyFlowConfig passed to
+an Executor. Executor.eval() and Executor.count() run preflight before submitting the full
+job. Known schema/source errors and resource-policy failures raise PreflightBlockedError,
+which exposes both the report and its blocking reasons. For Random Forest pipelines, explicit feature columns also enable a heuristic estimate
+of retained trees and concurrent worker workspaces before the full data collection. The AI
+auditor is explanatory only: it does not decide whether a job is allowed to execute.
+
+See the live demo and configuration reference for the full policy.
 
 ## How it works
 
@@ -191,6 +239,10 @@ For a deeper execution-model reference, see [docs/ARCHITECTURE.md](docs/ARCHITEC
 | `broadcast_threshold_bytes` | 8 MB | auto-broadcast small join sides; `0` disables |
 | `predicate_pushdown` | True | push eligible filters below joins, projects, and group-by keys |
 | `memory_budget_bytes` | None | total spill budget across workers |
+| `preflight_enabled` | False | run preflight before eval/count |
+| `preflight_sample_fraction` | 0.02 | bounded sample fraction; 0 = static-only |
+| `preflight_block_on_uncertain` | True | block uncertain memory estimates |
+| `preflight_require_sizing` | True | block if resource sizing cannot complete |
 | `column_pruning` | True | parse only needed columns |
 
 Settings belong to the **engine** (`Executor(config=...)`) or to `set_config(...)` for
@@ -234,10 +286,10 @@ A research write-up draft lives in [paper/PAPER.md](paper/PAPER.md).
 ```
 pyflow/          engine: dataframe.py (API), plan.py, optimizer.py, executor.py, tasks.py,
                  scheduler.py, distributed.py, io.py, predicate.py, aggregations.py, hashing.py,
-                 config.py
+                 config.py, preflight.py, ai_auditor.py, ml/ (CART, Random Forest, pipeline)
 tests/           pytest suite (correctness, adaptive, spill, fault, process mode, API)
 benchmarks/      data generator and benchmark harness, plus recorded results
-docs/            ARCHITECTURE.md, RESULTS.md, VALIDATION.md
+docs/            ARCHITECTURE.md, MLLIB.md, RESULTS.md, VALIDATION.md
 paper/           research write-up draft
 run_demo.py      runnable end-to-end example
 ```

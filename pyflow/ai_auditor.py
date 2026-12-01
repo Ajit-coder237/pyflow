@@ -9,8 +9,9 @@ from .preflight import PreflightReport, _range_confidence
 _DEFAULT_MODEL_ID = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
 _SYSTEM_INSTRUCTION = (
     "You are PyFlow's distributed query engine advisor. Give 3 concise bullet points: "
-    "(1) Bottleneck & Memory Risk, (2) Cluster/Config Fix, and (3) Pipeline/UDF Fix. "
-    "Do not invent pandas code."
+    "(1) Blocking issue or Bottleneck & Memory Risk, (2) Cluster/Config Fix, and "
+    "(3) Pipeline/UDF Fix. Never overrule deterministic blocking issues or claim a "
+    "blocked job is safe. Do not invent facts or pandas code."
 )
 _MISSING_DEPENDENCY = (
     'Optional AI dependencies are not installed. Install them with: pip install "pyflow[ai]"'
@@ -47,8 +48,26 @@ def build_audit_prompt(report: PreflightReport, udf_sources: list[str] | None = 
     if not stage_lines:
         stage_lines.append("- No execution stages were identified.")
 
+    blockers = "\n".join(f"- {issue}" for issue in report.blocking_issues) or "- None"
     warnings = "\n".join(f"- {warning}" for warning in report.warnings) or "- None"
     udf_issues = "\n".join(f"- {issue}" for issue in report.udf_issues) or "- None"
+    additional_estimates = (
+        "\n".join(
+            f"- {name}: {_format_bytes(value)}"
+            for name, value in sorted(report.additional_estimates.items())
+        )
+        or "- None"
+    )
+    if report.recommended_config is None:
+        recommendation = "No rules-based configuration recommendation is available."
+    else:
+        config = report.recommended_config
+        recommendation = (
+            f"Recommended workers: {config.n_workers}; "
+            f"memory budget: {_format_bytes(config.memory_budget_bytes)}; "
+            f"chunk size: {config.chunk_size}; "
+            f"broadcast threshold: {_format_bytes(config.broadcast_threshold_bytes)}."
+        )
     if report.estimated_peak_bytes is None:
         memory = "Projected peak memory: unavailable (static-only analysis)."
     else:
@@ -78,6 +97,9 @@ def build_audit_prompt(report: PreflightReport, udf_sources: list[str] | None = 
         f"Estimate range confidence: {range_confidence}\n\n"
         "Execution stages:\n"
         f"{chr(10).join(stage_lines)}\n\n"
+        f"Deterministic blocking issues:\n{blockers}\n\n"
+        f"Rules-based configuration recommendation:\n{recommendation}\n\n"
+        f"Additional workload estimates:\n{additional_estimates}\n\n"
         f"Static warnings:\n{warnings}\n\n"
         f"AST UDF findings:\n{udf_issues}\n\n"
         f"UDF source snippets:\n{source_section}"

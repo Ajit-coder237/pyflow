@@ -463,6 +463,8 @@ def test_build_audit_prompt_includes_report_and_udf_evidence():
             }
         ],
         warnings=["Join has no keys and forms a Cartesian product."],
+        blocking_issues=["Project references missing column(s): customer_id."],
+        additional_estimates={"random_forest_training_peak_bytes": 123456},
         udf_issues=["worker UDF imports heavyweight module 'pandas'."],
         sizing_verdict="TOO_SMALL",
         estimated_peak_bytes=10 << 20,
@@ -475,6 +477,9 @@ def test_build_audit_prompt_includes_report_and_udf_evidence():
 
     assert "Stage 2: ScanCSV -> Join" in prompt
     assert "Cartesian product" in prompt
+    assert "Deterministic blocking issues:" in prompt
+    assert "missing column(s): customer_id" in prompt
+    assert "random_forest_training_peak_bytes" in prompt
     assert "TOO_SMALL" in prompt
     assert "Projected peak memory: 10.0 MB total" in prompt
     assert "task budget: 2.0 MB per worker" in prompt
@@ -520,8 +525,9 @@ def test_run_ai_audit_uses_bounded_mocked_local_pipeline():
     assert [message["role"] for message in messages] == ["system", "user"]
     assert messages[0]["content"] == (
         "You are PyFlow's distributed query engine advisor. Give 3 concise bullet points: "
-        "(1) Bottleneck & Memory Risk, (2) Cluster/Config Fix, and (3) Pipeline/UDF Fix. "
-        "Do not invent pandas code."
+        "(1) Blocking issue or Bottleneck & Memory Risk, (2) Cluster/Config Fix, and "
+        "(3) Pipeline/UDF Fix. Never overrule deterministic blocking issues or claim a "
+        "blocked job is safe. Do not invent facts or pandas code."
     )
     assert generator.call_args.kwargs["max_new_tokens"] == 220
     assert generator.call_args.kwargs["do_sample"] is False

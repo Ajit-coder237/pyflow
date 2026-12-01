@@ -1,6 +1,7 @@
 """Global and per-engine configuration."""
 
 from __future__ import annotations
+import math
 import os
 from dataclasses import dataclass, replace
 
@@ -35,6 +36,12 @@ class PyFlowConfig:
     shuffle_dir: str | None = None
     telemetry_path: str | None = None
     ai_model_id: str = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
+
+    # --- execution preflight gate ------------------------------------
+    preflight_enabled: bool = False
+    preflight_sample_fraction: float = 0.02
+    preflight_block_on_uncertain: bool = True
+    preflight_require_sizing: bool = True
 
     verbose: bool = False
 
@@ -74,6 +81,19 @@ class PyFlowConfig:
             self.telemetry_path = path
         if not isinstance(self.ai_model_id, str) or not self.ai_model_id.strip():
             raise ValueError("ai_model_id must be a non-empty string")
+        if not isinstance(self.preflight_enabled, bool):
+            raise TypeError("preflight_enabled must be a bool")
+        if (
+            isinstance(self.preflight_sample_fraction, bool)
+            or not isinstance(self.preflight_sample_fraction, (int, float))
+            or not math.isfinite(self.preflight_sample_fraction)
+            or not 0.0 <= self.preflight_sample_fraction <= 1.0
+        ):
+            raise ValueError("preflight_sample_fraction must be between 0.0 and 1.0")
+        if not isinstance(self.preflight_block_on_uncertain, bool):
+            raise TypeError("preflight_block_on_uncertain must be a bool")
+        if not isinstance(self.preflight_require_sizing, bool):
+            raise TypeError("preflight_require_sizing must be a bool")
 
     def copy(self, **kw) -> "PyFlowConfig":
         return replace(self, **kw)

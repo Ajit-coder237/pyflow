@@ -226,8 +226,12 @@ def run_demo(n: int, workers: int, fraction: float):
             n_workers=workers,
             use_processes=False,
             chunk_size=2048,
-            memory_budget_bytes=64 << 20,
+            memory_budget_bytes=256 << 20,
             adaptive=True,
+            preflight_enabled=True,
+            preflight_sample_fraction=fraction,
+            preflight_block_on_uncertain=True,
+            preflight_require_sizing=True,
         )
         frame = DataFrame.read_csv(str(path), config=config)
         query = (
@@ -237,14 +241,14 @@ def run_demo(n: int, workers: int, fraction: float):
             .sort("revenue", ascending=False)
             .limit(4)
         )
-        preflight = frame.preflight(sample_fraction=fraction, config=config)
         started = time.perf_counter()
         with Executor(config=config) as engine:
+            preflight = engine.preflight(query._plan)
             plan = engine.explain(query._plan)
-            rows = query.collect(engine)
+            rows = query.collect(engine)  # eval() reuses the report and enforces the gate
             stats = list(engine.stats)
         elapsed = time.perf_counter() - started
-        return rows, preflight.summary(), plan, stats, elapsed
+        return rows, preflight, plan, stats, elapsed
 
 
 st.markdown(
@@ -261,6 +265,7 @@ pages = [
     "Overview",
     "Live demo",
     "Data workbench",
+    "PyFlow MLlib",
     "Architecture",
     "Benchmarks",
     "Preflight",
@@ -377,8 +382,25 @@ elif page == "Live demo":
                 st.session_state.pop("pyflow_demo_error", None)
             except Exception as exc:
                 st.session_state["pyflow_demo_error"] = f"{type(exc).__name__}: {exc}"
+                if getattr(exc, "report", None) is not None:
+                    st.session_state["pyflow_demo_blocked_report"] = exc.report
     if st.session_state.get("pyflow_demo_error"):
         st.error(st.session_state["pyflow_demo_error"])
+    demo_blocked_report = st.session_state.get("pyflow_demo_blocked_report")
+    if demo_blocked_report is not None:
+        st.code(demo_blocked_report.summary(), language="text")
+        if demo_blocked_report.ai_insights:
+            st.write(demo_blocked_report.ai_insights)
+        elif st.button("Ask AI Auditor to explain this block", key="audit_demo_block"):
+            try:
+                from pyflow.ai_auditor import run_ai_audit
+
+                with st.spinner("Running the optional local AI auditor..."):
+                    demo_blocked_report.ai_insights = run_ai_audit(demo_blocked_report)
+                st.session_state["pyflow_demo_blocked_report"] = demo_blocked_report
+                st.rerun()
+            except Exception as exc:
+                st.warning(f"AI audit unavailable: {type(exc).__name__}: {exc}")
     if "pyflow_demo_result" in st.session_state:
         rows, report, plan, stats, elapsed = st.session_state["pyflow_demo_result"]
         used_rows, used_workers, used_sample = st.session_state["pyflow_demo_meta"]
@@ -397,8 +419,25 @@ elif page == "Live demo":
             st.caption("Plan produced by PyFlow's explain interface.")
             st.code(str(plan), language="text")
         with tab_preflight:
-            st.caption(f"Preflight summary · {used_sample:.0%} sample")
-            st.code(str(report), language="text")
+            st.caption(f"Preflight summary ({used_sample:.0%} sample)")
+            st.code(report.summary(), language="text")
+            if report.ai_insights:
+                st.markdown("#### AI auditor findings")
+                st.write(report.ai_insights)
+            elif st.button("Run optional local AI audit", key="run_demo_ai_audit"):
+                try:
+                    from pyflow.ai_auditor import run_ai_audit
+
+                    with st.spinner("Loading the optional local AI auditor..."):
+                        report.ai_insights = run_ai_audit(report)
+                    st.session_state["pyflow_demo_result"] = (
+                        rows, report, plan, stats, elapsed
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    st.warning(
+                        f"AI audit is unavailable in this environment: {type(exc).__name__}: {exc}"
+                    )
         with tab_stats:
             if stats:
                 st.dataframe(stats, use_container_width=True, hide_index=True)
@@ -428,7 +467,7 @@ elif page == "Data workbench":
             st.session_state["pyflow_upload_name"] = uploaded.name
             st.session_state["pyflow_upload_validation"] = validation
             st.success(
-                f"Validated {validation['row_count']:,} rows ? {validation['column_count']} columns."
+                f"Validated {validation['row_count']:,} rows | {validation['column_count']} columns."
             )
         except (ValueError, UnicodeError) as exc:
             st.session_state.pop("pyflow_upload_bytes", None)
@@ -483,8 +522,9 @@ elif page == "Data workbench":
                 "Execute with PyFlow", type="primary", disabled=(group_column == value_column)
             )
             if run:
+                st.session_state.pop("pyflow_upload_blocked_report", None)
                 try:
-                    with st.spinner("Running preflight and executing the PyFlow query?"):
+                    with st.spinner("Running preflight before submitting the PyFlow query..."):
                         result = execute_csv_pipeline(
                             payload,
                             group_column=group_column,
@@ -500,7 +540,26 @@ elif page == "Data workbench":
                     )
                 except Exception as exc:
                     st.session_state.pop("pyflow_upload_result", None)
+                    if getattr(exc, "report", None) is not None:
+                        st.session_state["pyflow_upload_blocked_report"] = exc.report
                     st.error(f"{type(exc).__name__}: {exc}")
+
+        blocked_report = st.session_state.get("pyflow_upload_blocked_report")
+        if blocked_report is not None:
+            st.warning("PyFlow did not submit the full job because preflight found a blocking issue.")
+            st.code(blocked_report.summary(), language="text")
+            if blocked_report.ai_insights:
+                st.write(blocked_report.ai_insights)
+            elif st.button("Ask AI Auditor to explain this block", key="audit_upload_block"):
+                try:
+                    from pyflow.ai_auditor import run_ai_audit
+
+                    with st.spinner("Running the optional local AI auditor..."):
+                        blocked_report.ai_insights = run_ai_audit(blocked_report)
+                    st.session_state["pyflow_upload_blocked_report"] = blocked_report
+                    st.rerun()
+                except Exception as exc:
+                    st.warning(f"AI audit unavailable: {type(exc).__name__}: {exc}")
 
         result = st.session_state.get("pyflow_upload_result")
         if result and st.session_state.get("pyflow_upload_result_key", (None,))[
@@ -513,7 +572,7 @@ elif page == "Data workbench":
             m3.metric("Observed time", f"{result['elapsed_seconds']:.3f} s")
             m4.metric("Python heap peak", f"{result['python_peak_bytes'] / (1024 * 1024):.1f} MiB")
             st.caption(
-                f"Engine: {result['engine']} ? {result['execution_mode']} ? {result['workers']} worker(s) ? chunk size {result['chunk_size']:,}. Heap peak is tracemalloc, not process RSS."
+                f"Engine: {result['engine']} | {result['execution_mode']} | {result['workers']} worker(s) | chunk size {result['chunk_size']:,}. Heap peak is tracemalloc, not process RSS."
             )
             st.markdown("#### Aggregated output")
             st.dataframe(result["rows"], use_container_width=True, hide_index=True)
@@ -522,6 +581,25 @@ elif page == "Data workbench":
                 st.code(str(result["optimized_plan"]), language="text")
             with t2:
                 st.code(str(result["preflight"]), language="text")
+                audit_report = result.get("preflight_report")
+                if audit_report is not None and audit_report.ai_insights:
+                    st.markdown("#### AI auditor findings")
+                    st.write(audit_report.ai_insights)
+                elif audit_report is not None and st.button(
+                    "Run optional local AI audit", key="run_upload_ai_audit"
+                ):
+                    try:
+                        from pyflow.ai_auditor import run_ai_audit
+
+                        with st.spinner("Loading the optional local AI auditor..."):
+                            audit_report.ai_insights = run_ai_audit(audit_report)
+                        result["preflight_report"] = audit_report
+                        st.session_state["pyflow_upload_result"] = result
+                        st.rerun()
+                    except Exception as exc:
+                        st.warning(
+                            f"AI audit is unavailable in this environment: {type(exc).__name__}: {exc}"
+                        )
             with t3:
                 if result["stage_stats"]:
                     st.dataframe(result["stage_stats"], use_container_width=True, hide_index=True)
@@ -531,8 +609,136 @@ elif page == "Data workbench":
                 "The validation pass uses Python's standard CSV parser. Filtering, grouping, aggregation, sorting and collection are executed by PyFlow. Timing is a single live observation, not a comparative benchmark."
             )
         st.caption(
-            f"Safety limits: {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB upload ? {MAX_ROWS:,} rows ? temporary local processing only."
+            f"Safety limits: {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB upload | {MAX_ROWS:,} rows | temporary local processing only."
         )
+
+elif page == "PyFlow MLlib":
+    st.markdown('<div class="kicker">Distributed machine learning / 03</div>', unsafe_allow_html=True)
+    st.title("Train a Random Forest.")
+    st.write(
+        "PyFlow MLlib 0.1 trains independent CART trees as tasks on PyFlow's own scheduler, "
+        "then combines them into a Random Forest classifier."
+    )
+    from ml_workbench import run_random_forest_demo
+
+    section("Training controls", "Configure the experiment")
+    a, b, c, d = st.columns(4)
+    with a:
+        ml_rows = st.selectbox("Dataset rows", [200, 500, 1000], index=1, key="ml_rows")
+    with b:
+        ml_workers = st.selectbox("PyFlow workers", [1, 2, 4], index=1, key="ml_workers")
+    with c:
+        ml_trees = st.selectbox("Decision trees", [8, 16, 32, 48], index=1, key="ml_trees")
+    with d:
+        ml_depth = st.selectbox("Maximum tree depth", [3, 5, 6, 8, 10], index=2, key="ml_depth")
+
+    st.markdown(
+        '<div class="dark-band"><p><b>Execution model:</b> PyFlow scans and collects the bounded training dataset, '
+        'then dispatches one independent tree-training task per estimator to its existing worker scheduler. '
+        'This first release demonstrates tree-level parallelism; partitioned out-of-core model training is a later milestone.</p></div>',
+        unsafe_allow_html=True,
+    )
+    if st.button("Train Random Forest with PyFlow", type="primary", key="train_pyflow_rf"):
+        st.session_state.pop("pyflow_rf_blocked_report", None)
+        try:
+            with st.spinner("Running preflight, distributing tree-training tasks and evaluating the model..."):
+                st.session_state["pyflow_rf_result"] = run_random_forest_demo(
+                    rows=ml_rows,
+                    workers=ml_workers,
+                    n_estimators=ml_trees,
+                    max_depth=ml_depth,
+                )
+            st.session_state.pop("pyflow_rf_error", None)
+        except Exception as exc:
+            st.session_state["pyflow_rf_error"] = f"{type(exc).__name__}: {exc}"
+            if getattr(exc, "report", None) is not None:
+                st.session_state["pyflow_rf_blocked_report"] = exc.report
+            st.session_state.pop("pyflow_rf_result", None)
+
+    if st.session_state.get("pyflow_rf_error"):
+        st.error(st.session_state["pyflow_rf_error"])
+    rf_blocked_report = st.session_state.get("pyflow_rf_blocked_report")
+    if rf_blocked_report is not None:
+        st.code(rf_blocked_report.summary(), language="text")
+        if rf_blocked_report.ai_insights:
+            st.write(rf_blocked_report.ai_insights)
+        elif st.button("Ask AI Auditor to explain this block", key="audit_rf_block"):
+            try:
+                from pyflow.ai_auditor import run_ai_audit
+
+                with st.spinner("Running the optional local AI auditor..."):
+                    rf_blocked_report.ai_insights = run_ai_audit(rf_blocked_report)
+                st.session_state["pyflow_rf_blocked_report"] = rf_blocked_report
+                st.rerun()
+            except Exception as exc:
+                st.warning(f"AI audit unavailable: {type(exc).__name__}: {exc}")
+    result = st.session_state.get("pyflow_rf_result")
+    if result:
+        section("Model results", "Measured output from this run")
+        metrics = result["metrics"]
+        a, b, c, d = st.columns(4)
+        a.metric("Accuracy", f"{metrics['accuracy']:.1%}")
+        b.metric("Precision (macro)", f"{metrics['precision_macro']:.1%}")
+        c.metric("Recall (macro)", f"{metrics['recall_macro']:.1%}")
+        d.metric("F1 (macro)", f"{metrics['f1_macro']:.1%}")
+        summary = result["training_summary"]
+        a, b, c, d = st.columns(4)
+        a.metric("Trees trained", summary["trees"])
+        b.metric("Training tasks", summary["training_tasks"])
+        c.metric("Scheduler workers", summary["workers"])
+        d.metric("Training + prediction", f"{result['elapsed_seconds']:.3f} s")
+        st.caption(
+            f"{summary['training_rows']:,} training rows | {summary['test_rows']:,} held-out rows | "
+            f"{result['rows']:,} total records | {result['engine']} | {result['execution_mode']}."
+        )
+        tab_metrics, tab_importance, tab_predictions, tab_preflight = st.tabs(
+            ["Evaluation", "Feature importance", "Predictions", "Preflight"]
+        )
+        with tab_metrics:
+            st.write("Confusion matrix (actual rows | predicted columns)")
+            labels = metrics["labels"]
+            st.dataframe(
+                pd.DataFrame(metrics["confusion_matrix"], index=labels, columns=labels),
+                use_container_width=True,
+            )
+            st.json(
+                {
+                    "accuracy": metrics["accuracy"],
+                    "precision_macro": metrics["precision_macro"],
+                    "recall_macro": metrics["recall_macro"],
+                    "f1_macro": metrics["f1_macro"],
+                    "support": metrics["support"],
+                }
+            )
+        with tab_importance:
+            importance = pd.DataFrame(
+                [
+                    {"Feature": name, "Importance": value}
+                    for name, value in result["feature_importances"].items()
+                ]
+            ).sort_values("Importance", ascending=False)
+            st.bar_chart(importance, x="Feature", y="Importance")
+            st.dataframe(importance, use_container_width=True, hide_index=True)
+        with tab_predictions:
+            st.dataframe(result["predictions"], use_container_width=True, hide_index=True)
+        with tab_preflight:
+            report = result["preflight_report"]
+            st.code(report.summary(), language="text")
+            if report.ai_insights:
+                st.markdown("#### AI auditor findings")
+                st.write(report.ai_insights)
+            elif st.button("Run optional local AI audit", key="run_rf_ai_audit"):
+                try:
+                    from pyflow.ai_auditor import run_ai_audit
+
+                    with st.spinner("Loading the optional local AI auditor..."):
+                        report.ai_insights = run_ai_audit(report)
+                    st.session_state["pyflow_rf_result"] = result
+                    st.rerun()
+                except Exception as exc:
+                    st.warning(
+                        f"AI audit is unavailable in this environment: {type(exc).__name__}: {exc}"
+                    )
 
 elif page == "Architecture":
     st.markdown('<div class="kicker">System design / 02</div>', unsafe_allow_html=True)
@@ -756,10 +962,9 @@ elif page == "Preflight":
             "Use a bounded, deterministic sample to estimate workload characteristics and surface a sizing verdict.",
         )
     st.markdown(
-        '<div class="dark-band"><p><b>Current development status:</b> the checked-out presentation snapshot contains the earlier preflight API. The S0.1 memory-estimator replay and calibration hardening, and the S0.2 explainable auto-configuration API, should only be presented as completed after their implementation and validation have landed.</p></div>',
+        '<div class="dark-band"><p><b>Execution gate:</b> when enabled, PyFlow performs static plan and schema checks, runs a bounded deterministic sample, and blocks full execution for known invalid inputs or resource estimates that exceed the configured budget. The optional AI auditor explains the evidence; it does not decide whether execution is allowed.</p></div>',
         unsafe_allow_html=True,
     )
-
 elif page == "Codebase":
     st.markdown('<div class="kicker">Inside the repository / 05</div>', unsafe_allow_html=True)
     st.title("A modular codebase.")

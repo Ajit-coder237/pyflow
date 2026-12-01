@@ -1,8 +1,10 @@
 # How this was validated
 
-The full `python -m pytest` suite passed **208 tests** in 572.73 seconds during the
-S0.1 closeout validation on Windows. Runtime varies by operating system and process
-startup cost. Approach:
+The S0.2 preflight/MLlib branch passed the full `python -m pytest -q` suite:
+**241 tests in 476.46 seconds** on Windows. The earlier S0.1 closeout run passed
+208 tests in 572.73 seconds. Runtime varies by operating system and process startup
+cost. The S0.2 validation also passed `compileall`, Ruff, `git diff --check`, and
+a wheel build that includes all `pyflow.ml` modules. Approach:
 
 * **Reference-equivalence.** Group-by (all aggregates, 1–2 keys, NULLs), global
   aggregates and inner/left joins (duplicate keys, NULL keys, colliding column names)

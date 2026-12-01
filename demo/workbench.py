@@ -172,8 +172,12 @@ def execute_csv_pipeline(
             n_workers=max(1, min(int(workers), 4)),
             use_processes=False,
             chunk_size=max(256, min(int(chunk_size), 8192)),
-            memory_budget_bytes=64 << 20,
+            memory_budget_bytes=128 << 20,
             adaptive=True,
+            preflight_enabled=True,
+            preflight_sample_fraction=0.05,
+            preflight_block_on_uncertain=True,
+            preflight_require_sizing=True,
         )
         frame = DataFrame.read_csv(str(path), chunk_size=config.chunk_size, config=config)
         query = (
@@ -185,10 +189,10 @@ def execute_csv_pipeline(
         tracemalloc.start()
         started = time.perf_counter()
         try:
-            preflight = frame.preflight(sample_fraction=0.05, config=config)
             with Executor(config=config) as engine:
+                preflight = engine.preflight(query._plan)
                 optimized_plan = engine.explain(query._plan)
-                rows = query.collect(engine)
+                rows = query.collect(engine)  # eval() enforces the preflight gate
                 stage_stats = list(engine.stats)
             elapsed = time.perf_counter() - started
             _current, python_peak = tracemalloc.get_traced_memory()
@@ -200,6 +204,7 @@ def execute_csv_pipeline(
         "rows": rows,
         "optimized_plan": optimized_plan,
         "preflight": preflight.summary(),
+        "preflight_report": preflight,
         "stage_stats": stage_stats,
         "elapsed_seconds": elapsed,
         "python_peak_bytes": python_peak,
