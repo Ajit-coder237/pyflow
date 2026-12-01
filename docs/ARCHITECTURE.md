@@ -1,4 +1,8 @@
-# PyFlow 0.2 — Architecture
+# PyFlow 0.3 — Architecture
+
+For the public API, module-by-module function guide, end-to-end query flow, and current
+validation results, start with [TECHNICAL_GUIDE.md](TECHNICAL_GUIDE.md). This page focuses
+on the execution mechanics.
 
 ## Layers
 
@@ -107,10 +111,11 @@ builtins — a convenience, not a security boundary.
 
 ## Known limitations
 
-* Pure-Python row processing: expect to be 10–100× slower than DuckDB/pandas on
+* Pure-Python processing is generally slower than mature columnar/database engines for
   single-machine analytical queries (see `docs/RESULTS.md`).
-* CSV only; joins are inner/left hash joins (build side = right); no sort, window,
-  full/right outer join. Output row order is unspecified.
+* CSV input only; no Parquet or window operators. Inner/left/right/outer hash joins,
+  external sort, Top-N, and distinct are supported. Output row order is unspecified unless
+  a sort is requested.
 * Remote mode has no shared filesystem, so shuffle blocks travel through the driver
   and memory-budget spilling is disabled there.
 * Reduce-side spilling needs a shared filesystem (local pools only).

@@ -1,4 +1,5 @@
 """Global and per-engine configuration."""
+
 from __future__ import annotations
 import os
 from dataclasses import dataclass, replace
@@ -12,25 +13,25 @@ class PyFlowConfig:
     max_retries: int = 2
 
     # --- data layout -------------------------------------------------
-    chunk_size: int = 50_000              # rows per Chunk (unit of streaming)
-    scan_split_bytes: int | None = None   # CSV byte-range size; None = auto
+    chunk_size: int = 50_000  # rows per Chunk (unit of streaming)
+    scan_split_bytes: int | None = None  # CSV byte-range size; None = auto
 
-    column_pruning: bool = True           # parse only the CSV columns a plan uses
-    predicate_pushdown: bool = True       # push filters below joins/projects
+    column_pruning: bool = True  # parse only the CSV columns a plan uses
+    predicate_pushdown: bool = True  # push filters below joins/projects
 
     # --- shuffle / adaptive execution (modelled on Spark AQE) ---------
-    adaptive: bool = True                 # runtime coalescing + skew handling
-    num_partitions: int = 4               # static mode: reduce partitions
-    initial_buckets: int = 64             # adaptive mode: fine-grained buckets
-    target_partition_bytes: int = 64 << 20   # advisory size after coalescing
-    min_partition_bytes: int = 1 << 20       # never coalesce below this target
-    skew_factor: float = 3.0              # partition > factor * median => skewed
-    skew_min_bytes: int = 8 << 20         # ... and larger than this
+    adaptive: bool = True  # runtime coalescing + skew handling
+    num_partitions: int = 4  # static mode: reduce partitions
+    initial_buckets: int = 64  # adaptive mode: fine-grained buckets
+    target_partition_bytes: int = 64 << 20  # advisory size after coalescing
+    min_partition_bytes: int = 1 << 20  # never coalesce below this target
+    skew_factor: float = 3.0  # partition > factor * median => skewed
+    skew_min_bytes: int = 8 << 20  # ... and larger than this
     broadcast_threshold_bytes: int = 8 << 20  # auto-broadcast small join side (0 = off)
 
     # --- memory-aware execution ---------------------------------------
-    memory_budget_bytes: int | None = None   # total across workers; None = off
-    inline_result_bytes: int = 8 << 20       # bigger task outputs go to disk
+    memory_budget_bytes: int | None = None  # total across workers; None = off
+    inline_result_bytes: int = 8 << 20  # bigger task outputs go to disk
     shuffle_dir: str | None = None
     telemetry_path: str | None = None
     ai_model_id: str = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
@@ -55,10 +56,12 @@ class PyFlowConfig:
             raise ValueError(f"skew_factor must be > 1.0, got {self.skew_factor}")
         if self.broadcast_threshold_bytes < 0:
             raise ValueError(
-                f"broadcast_threshold_bytes must be >= 0, got {self.broadcast_threshold_bytes}")
+                f"broadcast_threshold_bytes must be >= 0, got {self.broadcast_threshold_bytes}"
+            )
         if self.memory_budget_bytes is not None and self.memory_budget_bytes < 1:
             raise ValueError(
-                f"memory_budget_bytes must be >= 1 or None, got {self.memory_budget_bytes}")
+                f"memory_budget_bytes must be >= 1 or None, got {self.memory_budget_bytes}"
+            )
         if self.telemetry_path is not None:
             try:
                 path = os.fspath(self.telemetry_path)

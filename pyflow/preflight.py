@@ -15,6 +15,7 @@ import sys
 import tempfile
 import textwrap
 import tracemalloc
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -43,8 +44,10 @@ from .stats import HyperLogLog, gee_ndv
 from .tasks import _ENTRY_BASE, _ENTRY_PER_AGG, _ENTRY_PER_KEY
 
 SizingVerdict = Literal["STATIC_ONLY", "TOO_SMALL", "OPTIMAL", "OVER_PROVISIONED", "UNCERTAIN"]
-_MODEL_VERSION = "0.3.1"
+_MODEL_VERSION = "0.3.2"
 _DEFAULT_WORKER_BASELINE_BYTES = 30 << 20
+# Rounded reciprocal of the median estimate/actual ratio on the original matrix.
+_CALIBRATION_FACTOR = 1.04
 
 _BARRIER_NODES = (Join, GroupByAggregate, Sort, Distinct, Repartition, Limit, TopN)
 _SHUFFLE_NODES = (Join, GroupByAggregate, Sort, Distinct, Repartition)
@@ -134,7 +137,13 @@ class PreflightReport:
             "PyFlow Preflight Report",
             f"Sizing verdict: {self.sizing_verdict}",
             f"Estimated peak memory: {estimated}",
-            f"Completion confidence: {self.completion_confidence:.0%}",
+            (
+                f"Estimate range confidence: "
+                f"{_range_confidence(*self.estimated_peak_range):.0%} "
+                "(1 / (1 + log2(high / low)))"
+                if self.estimated_peak_range is not None
+                else "Estimate range confidence: unavailable (static analysis only)"
+            ),
         ]
         if self.dominant_component:
             lines.append(f"Dominant component: {self.dominant_component}")
@@ -539,6 +548,13 @@ def _format_bytes(value: int) -> str:
         amount /= 1024.0
 
 
+def _range_confidence(low: int, high: int) -> float:
+    """Map estimate-range width to a confidence score: 1 / (1 + log2(high / low))."""
+    if high <= low or low <= 0:
+        return 1.0
+    return round(1.0 / (1.0 + math.log2(high / low)), 2)
+
+
 def _csv_data_rows(path: str, delimiter: str) -> int:
     with open(path, newline="", encoding="utf-8-sig") as source:
         reader = csv.reader(source, delimiter=delimiter)
@@ -896,11 +912,11 @@ def _model_components(
                 )
                 full_child_rows = max(1, math.ceil(child_rows / child_fraction))
                 if stats:
-                    ndv_point = full_ndv(node)
-                    ndv = (ndv_point, float(ndv_point), ndv_point)
+                    ndv_for_sizing = full_ndv(node)
+                    ndv = (ndv_for_sizing, float(ndv_for_sizing), ndv_for_sizing)
                 else:
-                    ndv_low, _ndv_point, ndv_high = gee_ndv(key_values, full_child_rows)
-                    ndv = (ndv_low, float(ndv_high), ndv_high)
+                    ndv_low, _ndv_point, ndv_for_sizing = gee_ndv(key_values, full_child_rows)
+                    ndv = (ndv_low, float(ndv_for_sizing), ndv_for_sizing)
                 input_tasks = _scan_task_count(node.children[0], source_info, config)
                 map_tasks = min(workers, input_tasks)
                 rows_per_map = max(1, math.ceil(full_child_rows / input_tasks))
@@ -981,6 +997,45 @@ def _model_components(
                 projected_output_rows = max(
                     join_rows / max(1e-9, output_fraction), probe_rows * fanout
                 )
+                if node.how == "outer" and right_fraction >= 1.0 and left_fraction < 1.0:
+                    left_key_rows = profile(node.children[0], node.on)[2]
+                    right_key_rows = profile(node.children[1], node.on)[2]
+                    left_keys = Counter(left_key_rows)
+                    right_keys = Counter(right_key_rows)
+                    left_joinable = {
+                        key: count for key, count in left_keys.items() if None not in key
+                    }
+                    right_joinable = {
+                        key: count for key, count in right_keys.items() if None not in key
+                    }
+                    matching_keys = left_joinable.keys() & right_joinable.keys()
+                    matched_sample_rows = sum(
+                        left_joinable[key] * right_joinable[key] for key in matching_keys
+                    )
+                    unmatched_left_sample_rows = sum(
+                        count for key, count in left_keys.items() if key not in right_joinable
+                    )
+                    left_full_rows = math.ceil(left_rows / left_fraction)
+                    matched_rows = math.ceil(matched_sample_rows / left_fraction)
+                    unmatched_left_rows = math.ceil(unmatched_left_sample_rows / left_fraction)
+                    left_nonnull_keys = [key for key in left_key_rows if None not in key]
+                    left_nonnull_rows = math.ceil(
+                        left_full_rows * len(left_nonnull_keys) / max(1, len(left_key_rows))
+                    )
+                    left_ndv_high = gee_ndv(left_nonnull_keys, left_nonnull_rows)[2]
+                    right_ndv = len(right_joinable)
+                    overlap_ratio = len(matching_keys) / max(1, len(left_joinable))
+                    matched_right_ndv = min(right_ndv, math.ceil(left_ndv_high * overlap_ratio))
+                    unmatched_right_fraction = (
+                        max(0, right_ndv - matched_right_ndv) / right_ndv if right_ndv else 0.0
+                    )
+                    right_null_rows = sum(count for key, count in right_keys.items() if None in key)
+                    unmatched_right_rows = (
+                        math.ceil(right_full * unmatched_right_fraction) + right_null_rows
+                    )
+                    projected_output_rows = (
+                        matched_rows + unmatched_left_rows + unmatched_right_rows
+                    )
                 output_per_partition = math.ceil(projected_output_rows / reducers)
                 output_chunk_rows = min(
                     output_per_partition,
@@ -1078,12 +1133,12 @@ def _model_components(
         child_rows, _child_bytes, key_values = profile(plan.children[0], plan.keys)
         child_fraction = _plan_sample_fraction(plan.children[0], source_info, sample_fraction)
         if stats:
-            ndv_point = full_ndv(plan)
+            ndv_for_sizing = full_ndv(plan)
         else:
-            _ndv_low, _ndv_point, ndv_point = gee_ndv(
+            _ndv_low, _ndv_point, ndv_for_sizing = gee_ndv(
                 key_values, max(1, math.ceil(child_rows / child_fraction))
             )
-        collected_rows = max(root_rows, math.ceil(ndv_point))
+        collected_rows = max(root_rows, math.ceil(ndv_for_sizing))
     elif isinstance(plan, TopN):
         collected_rows = min(plan.n, math.ceil(root_rows / root_fraction))
     else:
@@ -1114,9 +1169,15 @@ def _model_components(
     peak_stage = max(range(len(stage_totals)), key=lambda index: stage_totals[index])
     low_peak, point_peak, high_peak = stage_totals[peak_stage]
     low_peak = math.floor(low_peak * 0.75)
-    high_peak = max(high_peak, math.ceil(point_peak * 1.5))
-    breakdown = {name: values[1] for name, values in stage_components[peak_stage].items()}
+    high_peak = max(high_peak, math.ceil(point_peak * 2.5))
+    breakdown = {
+        name: math.ceil(values[1] * _CALIBRATION_FACTOR)
+        for name, values in stage_components[peak_stage].items()
+    }
     dominant = max(breakdown, key=breakdown.get) if breakdown else "pipeline working set"
+    low_peak = math.ceil(low_peak * _CALIBRATION_FACTOR)
+    point_peak = math.ceil(point_peak * _CALIBRATION_FACTOR)
+    high_peak = math.ceil(high_peak * _CALIBRATION_FACTOR)
     return (
         (max(1, low_peak), max(1, point_peak), max(1, high_peak)),
         breakdown,
@@ -1261,12 +1322,10 @@ def run_sample_preflight(
                     "The nested sample was too small or its measured peak did not increase; "
                     "using a conservative per-row fallback with low confidence."
                 )
-                confidence_penalty = 0.18
             else:
                 bytes_per_row = (peak_large - peak_small) / row_delta
                 low_bpr = max(1.0, bytes_per_row * 0.5)
                 high_bpr = max(low_bpr, bytes_per_row * 2.0)
-                confidence_penalty = 0.0
 
             if not any(isinstance(node, (MapRows, WithColumn)) for node in _iter_nodes(optimized)):
                 csv_bytes_per_row = max(
@@ -1304,6 +1363,7 @@ def run_sample_preflight(
         report.sample_fanout_ratio = rows_out / max(1, sample_rows_in)
         report.estimated_peak_bytes = estimated_peak
         report.estimated_peak_range = (model_range[0], model_range[2])
+        report.completion_confidence = _range_confidence(model_range[0], model_range[2])
         report.dominant_component = dominant
         report.component_breakdown = component_breakdown
         report.model_version = _MODEL_VERSION
@@ -1361,25 +1421,6 @@ def run_sample_preflight(
                 "increase the budget or run an explicit stats pass."
             )
 
-        confidence_delta = {
-            "TOO_SMALL": -0.15,
-            "OVER_PROVISIONED": -0.05,
-            "OPTIMAL": 0.05,
-            "UNCERTAIN": -0.10,
-            "STATIC_ONLY": -0.02,
-        }[report.sizing_verdict]
-        report.completion_confidence = round(
-            max(
-                0.0,
-                min(
-                    1.0,
-                    _completion_confidence(report.stages, report.warnings, report.udf_issues)
-                    + confidence_delta
-                    - confidence_penalty,
-                ),
-            ),
-            2,
-        )
         if rows_out_large < rows_out and total_rows:
             report.warnings.append(
                 "The larger nested sample returned fewer rows than the smaller sample; "
@@ -1485,32 +1526,18 @@ def _auto_config_with_report(
             "The available RAM cap prevents the recommended memory budget from providing "
             "enough headroom; increase available_ram_gb or reduce the workload."
         )
-        sizing_delta = -0.15
     elif projected_per_worker < 0.10 * report.task_budget_bytes and workers > 2:
         report.sizing_verdict = "OVER_PROVISIONED"
         report.warnings.append(
             "The recommended per-worker budget is much larger than the projected workload; "
             "consider reducing n_workers."
         )
-        sizing_delta = -0.05
     else:
         report.sizing_verdict = "OPTIMAL"
         report.warnings.append(
             "The recommended memory budget provides approximately 1.5x headroom over "
             "projected peak memory."
         )
-        sizing_delta = 0.05
-    report.completion_confidence = round(
-        max(
-            0.0,
-            min(
-                1.0,
-                _completion_confidence(report.stages, report.warnings, report.udf_issues)
-                + sizing_delta,
-            ),
-        ),
-        2,
-    )
     return recommended, report
 
 

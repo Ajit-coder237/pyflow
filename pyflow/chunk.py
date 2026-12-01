@@ -1,4 +1,5 @@
 """Columnar batch: the unit of streaming, scheduling and memory accounting."""
+
 from __future__ import annotations
 from itertools import compress
 from sys import getsizeof

@@ -11,8 +11,10 @@ from collections import Counter
 def gee_ndv(sample_values, total_rows: int) -> tuple[int, float, int]:
     """Estimate distinct values and return the GEE lower, point, and upper values.
 
-    The point estimate follows Charikar et al. (PODS 2000). Its bounds are sampling
-    bounds, not deterministic guarantees for an arbitrary finite sample.
+    The point estimate follows Charikar et al. (PODS 2000) and Deolalikar &
+    Laffitte (arXiv:1612.00476, Eq. 9). Its bounds are sampling bounds, not
+    deterministic guarantees for an arbitrary finite sample. A singleton may
+    represent between one and ``total_rows / sample_rows`` population classes.
     """
     if isinstance(total_rows, bool) or not isinstance(total_rows, int) or total_rows < 0:
         raise ValueError("total_rows must be a non-negative integer")
@@ -28,7 +30,7 @@ def gee_ndv(sample_values, total_rows: int) -> tuple[int, float, int]:
     singletons = sum(count == 1 for count in frequencies.values())
     repeated_distinct = distinct - singletons
     expansion = total_rows / sample_rows
-    point = distinct + (math.sqrt(expansion) - 1.0) * singletons
+    point = math.sqrt(expansion) * singletons + repeated_distinct
     high = min(total_rows, math.ceil(expansion * singletons + repeated_distinct))
     return distinct, point, high
 

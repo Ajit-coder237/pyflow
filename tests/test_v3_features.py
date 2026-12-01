@@ -6,6 +6,7 @@
 - Budgeted external merge sort & bounded-heap Top-N
 - Intra-block skew splitting & PyFlowConfig validation
 """
+
 import pytest
 
 from pyflow import DataFrame, PyFlowConfig
@@ -38,9 +39,11 @@ def test_optimizer_predicate_pushdown_below_join_and_project(tmp_path):
     df_l = DataFrame.read_csv(lp)
     df_r = DataFrame.read_csv(rp)
 
-    q = (df_l.join(df_r, on="k", how="inner")
-             .filter((df_l["y"] > 5) & (df_r["y_right"] < 150))
-             .select("id", "k", "y_right"))
+    q = (
+        df_l.join(df_r, on="k", how="inner")
+        .filter((df_l["y"] > 5) & (df_r["y_right"] < 150))
+        .select("id", "k", "y_right")
+    )
 
     with make_engine({"use_processes": False}) as eng:
         opt = optimize(q._plan, eng._header)
@@ -71,8 +74,12 @@ def test_predicate_pushdown_differential_across_joins(tmp_path, how):
         {"k": "d", "x": 200, "w": 2},
         {"k": None, "x": 300, "w": 3},
     ]
-    lp = write_csv(str(tmp_path / "l.csv"), ["id", "k", "x"], [[r[c] for c in ("id", "k", "x")] for r in left])
-    rp = write_csv(str(tmp_path / "r.csv"), ["k", "x", "w"], [[r[c] for c in ("k", "x", "w")] for r in right])
+    lp = write_csv(
+        str(tmp_path / "l.csv"), ["id", "k", "x"], [[r[c] for c in ("id", "k", "x")] for r in left]
+    )
+    rp = write_csv(
+        str(tmp_path / "r.csv"), ["k", "x", "w"], [[r[c] for c in ("k", "x", "w")] for r in right]
+    )
 
     dl = DataFrame.read_csv(lp)
     dr = DataFrame.read_csv(rp)
@@ -99,12 +106,19 @@ def test_broadcast_join_used_for_small_right(tmp_path):
     left = make_people(500, seed=2, n_keys=10)
     lp = people_csv(str(tmp_path), left)
     right = [{"k_str": f"key{i}", "city": f"C{i}"} for i in range(5)]
-    rp = write_csv(str(tmp_path / "dim.csv"), ["k_str", "city"], [[r["k_str"], r["city"]] for r in right])
+    rp = write_csv(
+        str(tmp_path / "dim.csv"), ["k_str", "city"], [[r["k_str"], r["city"]] for r in right]
+    )
 
     for how in ("inner", "left"):
-        with make_engine({"use_processes": False, "n_workers": 2,
-                          "broadcast_threshold_bytes": 1 << 20}) as eng:
-            got = DataFrame.read_csv(lp).join(DataFrame.read_csv(rp), on="k_str", how=how).collect(engine=eng)
+        with make_engine(
+            {"use_processes": False, "n_workers": 2, "broadcast_threshold_bytes": 1 << 20}
+        ) as eng:
+            got = (
+                DataFrame.read_csv(lp)
+                .join(DataFrame.read_csv(rp), on="k_str", how=how)
+                .collect(engine=eng)
+            )
             bstats = [s for s in eng.stats if s["kind"] == "broadcast-join"]
             assert len(bstats) == 1
             assert bstats[0]["strategy"] == "broadcast"
@@ -114,14 +128,21 @@ def test_broadcast_join_used_for_small_right(tmp_path):
 
 def test_broadcast_join_swaps_when_left_is_small(tmp_path):
     small = [{"k_str": f"key{i}", "tag": f"T{i}"} for i in range(4)]
-    sp = write_csv(str(tmp_path / "small.csv"), ["k_str", "tag"], [[r["k_str"], r["tag"]] for r in small])
+    sp = write_csv(
+        str(tmp_path / "small.csv"), ["k_str", "tag"], [[r["k_str"], r["tag"]] for r in small]
+    )
     big = make_people(400, seed=3, n_keys=8)
     bp = people_csv(str(tmp_path), big)
 
     # Set threshold between small (~60 bytes) and big (~10KB)
-    with make_engine({"use_processes": False, "n_workers": 2,
-                      "broadcast_threshold_bytes": 1000}) as eng:
-        got = DataFrame.read_csv(sp).join(DataFrame.read_csv(bp), on="k_str", how="inner").collect(engine=eng)
+    with make_engine(
+        {"use_processes": False, "n_workers": 2, "broadcast_threshold_bytes": 1000}
+    ) as eng:
+        got = (
+            DataFrame.read_csv(sp)
+            .join(DataFrame.read_csv(bp), on="k_str", how="inner")
+            .collect(engine=eng)
+        )
         bstats = [s for s in eng.stats if s["kind"] == "broadcast-join"]
         assert len(bstats) == 1
         assert_same_rows(got, ref_join(small, big, ["k_str"], "inner"))
@@ -132,18 +153,30 @@ def test_broadcast_join_swaps_when_left_is_small(tmp_path):
 @pytest.mark.parametrize("budget", [None, 3000])
 def test_right_and_outer_join_correctness_and_spill(tmp_path, how, budget):
     left = make_people(180, seed=11, n_keys=12)
-    right = [
-        {"k_str": f"key{i}", "y": i * 10, "extra": f"E{i}"}
-        for i in range(5, 18)
-    ] + [{"k_str": None, "y": 999, "extra": "nullkey"}]
+    right = [{"k_str": f"key{i}", "y": i * 10, "extra": f"E{i}"} for i in range(5, 18)] + [
+        {"k_str": None, "y": 999, "extra": "nullkey"}
+    ]
     lp = people_csv(str(tmp_path), left)
-    rp = write_csv(str(tmp_path / "r.csv"), ["k_str", "y", "extra"],
-                   [[r["k_str"], r["y"], r["extra"]] for r in right])
+    rp = write_csv(
+        str(tmp_path / "r.csv"),
+        ["k_str", "y", "extra"],
+        [[r["k_str"], r["y"], r["extra"]] for r in right],
+    )
 
-    with make_engine({"use_processes": False, "n_workers": 2,
-                      "chunk_size": 40, "memory_budget_bytes": budget,
-                      "broadcast_threshold_bytes": 0}) as eng:
-        got = DataFrame.read_csv(lp).join(DataFrame.read_csv(rp), on="k_str", how=how).collect(engine=eng)
+    with make_engine(
+        {
+            "use_processes": False,
+            "n_workers": 2,
+            "chunk_size": 40,
+            "memory_budget_bytes": budget,
+            "broadcast_threshold_bytes": 0,
+        }
+    ) as eng:
+        got = (
+            DataFrame.read_csv(lp)
+            .join(DataFrame.read_csv(rp), on="k_str", how=how)
+            .collect(engine=eng)
+        )
     assert_same_rows(got, ref_join(left, right, ["k_str"], how))
 
 
@@ -152,12 +185,16 @@ def test_right_and_outer_join_correctness_and_spill(tmp_path, how, budget):
 def test_distinct_full_and_subset(tmp_path, budget):
     rows = make_people(300, seed=5, n_keys=8)
     p = people_csv(str(tmp_path), rows)
-    with make_engine({"use_processes": False, "n_workers": 2,
-                      "chunk_size": 50, "memory_budget_bytes": budget}) as eng:
+    with make_engine(
+        {"use_processes": False, "n_workers": 2, "chunk_size": 50, "memory_budget_bytes": budget}
+    ) as eng:
         got = DataFrame.read_csv(p).select("k_str", "k_int").distinct().collect(engine=eng)
         got_sub = DataFrame.read_csv(p).distinct("k_str").collect(engine=eng)
 
-    want = [dict(t) for t in {tuple(sorted({"k_str": r["k_str"], "k_int": r["k_int"]}.items())) for r in rows}]
+    want = [
+        dict(t)
+        for t in {tuple(sorted({"k_str": r["k_str"], "k_int": r["k_int"]}.items())) for r in rows}
+    ]
     assert_same_rows(got, want)
     assert len(got_sub) == len({r["k_str"] for r in rows})
 
@@ -168,9 +205,15 @@ def test_external_merge_sort_single_and_multi_partition(tmp_path, budget):
     rows = make_people(250, seed=7, n_keys=10)
     p = people_csv(str(tmp_path), rows)
     # Multi-partition via small scan_split_bytes
-    with make_engine({"use_processes": False, "n_workers": 3,
-                      "scan_split_bytes": 1500, "chunk_size": 40,
-                      "memory_budget_bytes": budget}) as eng:
+    with make_engine(
+        {
+            "use_processes": False,
+            "n_workers": 3,
+            "scan_split_bytes": 1500,
+            "chunk_size": 40,
+            "memory_budget_bytes": budget,
+        }
+    ) as eng:
         got = DataFrame.read_csv(p).sort("k_int", "x", ascending=[True, False]).collect(engine=eng)
 
     def ref_key(r):

@@ -1,6 +1,8 @@
 # How this was validated
 
-`pytest` runs **143 tests in ~10 s**. Approach:
+The full `python -m pytest` suite passed **208 tests** in 572.73 seconds during the
+S0.1 closeout validation on Windows. Runtime varies by operating system and process
+startup cost. Approach:
 
 * **Reference-equivalence.** Group-by (all aggregates, 1–2 keys, NULLs), global
   aggregates and inner/left joins (duplicate keys, NULL keys, colliding column names)
@@ -40,4 +42,4 @@ joins; `pip install -e .` failed; shuffle hashing happened only in the driver.
 ## Not validated / known gaps
 Multi-core wall-clock scaling; real multi-machine networks (only loopback); Spark
 comparison; datasets > RAM; files with multi-line quoted fields beyond the 1 MB sample
-used for detection. See `docs/ARCHITECTURE.md` for the limitations list.
+used for detection. See `docs/TECHNICAL_GUIDE.md` and `docs/ARCHITECTURE.md` for the limitations list.

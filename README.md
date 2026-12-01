@@ -37,14 +37,17 @@ Example (replace the input paths with your CSV files):
 
 ```python
 from pyflow import DataFrame
+
 employees = DataFrame.read_csv("data/employees.csv")
 departments = DataFrame.read_csv("data/departments.csv")
-top = (employees.join(departments, on="department")
-       .filter(employees["age"] > 25)
-       .groupby("department")
-       .agg(avg_pay=("salary", "mean"))
-       .sort("avg_pay", ascending=False)
-       .limit(5))
+top = (
+    employees.join(departments, on="department")
+    .filter(employees["age"] > 25)
+    .groupby("department")
+    .agg(avg_pay=("salary", "mean"))
+    .sort("avg_pay", ascending=False)
+    .limit(5)
+)
 top.show()
 ```
 
@@ -88,25 +91,28 @@ cross-platform testing, focused bug fixes, and reproducible benchmark reports.
 - **Budgeted spilling**: Grace-style hash partitioning and external merge sort under a memory budget.
 - **Schedulers**: thread pool, process pool, or TCP workers, with retries and crash recovery.
 - **SQL NULL semantics** in joins and aggregates.
-- **Well tested**: 162 tests, including randomized comparison against reference
+- **Well tested**: 208 tests, including randomized comparison against reference
   implementations and fault injection ([docs/VALIDATION.md](docs/VALIDATION.md)).
 
 ## Usage
 
 ```python
 from pyflow import DataFrame, set_config
+
 set_config(n_workers=4, memory_budget_bytes=512 << 20)
 
-df   = DataFrame.read_csv("data/employees.csv")
+df = DataFrame.read_csv("data/employees.csv")
 dept = DataFrame.read_csv("data/dept.csv")
 
-(df.join(dept, on="department", how="inner")         # auto-broadcasts small join sides
-   .filter(df["age"] > 25)                           # pushed below Join by the optimizer
-   .groupby("department")
-   .agg(avg_pay=("salary", "mean"), n=("*", "count"))
-   .sort("avg_pay", ascending=False)
-   .limit(5)                                         # fused into bounded-heap Top-N
-   .show())
+(
+    df.join(dept, on="department", how="inner")  # auto-broadcasts small join sides
+    .filter(df["age"] > 25)  # pushed below Join by the optimizer
+    .groupby("department")
+    .agg(avg_pay=("salary", "mean"), n=("*", "count"))
+    .sort("avg_pay", ascending=False)
+    .limit(5)  # fused into bounded-heap Top-N
+    .show()
+)
 
 df.join(dept, on="department").filter(df["age"] > 25).explain()
 ```
@@ -119,6 +125,8 @@ temporary directory and estimate peak memory with a range and dominant component
 `stats=True` to scan full-plan grouping keys for exact cardinality when a more reliable estimate
 is worth the additional I/O. Configure optional JSONL execution telemetry with
 `PyFlowConfig(telemetry_path="runs.jsonl")`; sampled preflight runs never write telemetry.
+For sampled reports, range confidence is `1 / (1 + log2(high / low))`; narrower estimate ranges
+therefore yield higher confidence. Static-only reports do not claim a range confidence.
 For a local Hugging Face review of the findings and UDF source, install `pip install "pyflow[ai]"`.
 The first audit may download the configured model if it is not already cached.
 
@@ -129,7 +137,9 @@ print(report.summary())
 
 `DataFrame.stats(columns, approx=True)` returns approximate distinct counts by default. Run
 `python benchmarks/calibrate_preflight.py` to compare sampled estimates with full thread-mode
-collection peaks on the local machine.
+collection peaks on the local machine. After freezing estimator changes, run
+`python benchmarks/calibrate_preflight.py --holdout` once to evaluate independent wide-string,
+Zipf-skew, chunk-size, and process-mode workloads.
 
 ## How it works
 
@@ -145,7 +155,8 @@ collection peaks on the local machine.
 5. **Fault tolerance**: lost worker processes are replaced and their tasks re-run; a dead
    TCP worker's tasks are re-queued on other workers.
 
-Deeper treatment: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+New to the code? Start with the [plain-language technical guide](docs/TECHNICAL_GUIDE.md).
+For a deeper execution-model reference, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What changed from v0.1 (and why)
 
@@ -192,9 +203,10 @@ python -m pyflow.distributed --port 9001 --procs 2 --token s3cret    # on each m
 ```
 ```python
 from pyflow import Executor, RemoteScheduler, PyFlowConfig, DataFrame
+
 sched = RemoteScheduler([("10.0.0.5", 9001), ("10.0.0.6", 9001)], token="s3cret")
 with Executor(scheduler=sched, config=PyFlowConfig(chunk_size=50_000)) as eng:
-    df = DataFrame.read_csv("/shared/employees.csv")      # path must be readable by workers
+    df = DataFrame.read_csv("/shared/employees.csv")  # path must be readable by workers
     df.groupby("department").agg(n=("*", "count")).show(engine=eng)
 ```
 **Security:** tasks are pickled; unpickling runs code. Use only on trusted networks.

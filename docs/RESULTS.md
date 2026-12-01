@@ -137,25 +137,75 @@ thread-mode `DataFrame.collect()` measured with `tracemalloc`. The run used 8 lo
 but configured one in-process worker. Estimates were stable across 1%, 2%, and 5% samples:
 the 12-shape calibration test passed its criteria of at least 11/12 actual peaks inside the
 reported range, at least 10/12 point estimates within 2× of actual, all estimates within
-35% across sample fractions, and no false `OPTIMAL` verdicts.
+35% across sample fractions, and no false `OPTIMAL` verdicts. With the final 1.04 calibration
+factor, the matrix achieved 12/12 range coverage, 12/12 point estimates within 2×, stable
+estimates for all 12 shapes, and zero false `OPTIMAL` verdicts. The factor is the rounded
+reciprocal of the median point-estimate ratio on this original matrix; hold-out workloads were
+not used to select it.
 
 | plan shape | estimate / actual at 2% |
 |---|---:|
-| scan | 0.91× |
-| filter | 0.91× |
-| project | 1.04× |
-| low-cardinality group-by | 1.67× |
-| high-cardinality group-by | 0.50× |
-| broadcast join | 0.89× |
-| shuffle join | 0.88× |
-| sort | 0.90× |
-| Top-N | 1.31× |
-| distinct | 1.31× |
-| filter → join → group-by | 1.02× |
-| skewed join | 1.02× |
+| scan | 0.95× |
+| filter | 0.94× |
+| project | 1.08× |
+| low-cardinality group-by | 1.94× |
+| high-cardinality group-by | 0.52× |
+| broadcast join | 0.93× |
+| shuffle join | 0.92× |
+| sort | 0.93× |
+| Top-N | 1.53× |
+| distinct | 1.53× |
+| filter → join → group-by | 1.23× |
+| skewed join | 1.05× |
 
 These are analytical estimates of Python heap peaks for the local backend, not process RSS
 or a memory cap. Workload shape still matters: high-cardinality group-by is the least
 accurate point estimate in this matrix, and users should treat the reported interval as the more
 conservative sizing signal. `DataFrame.preflight(stats=True)` additionally performs a full
 cardinality pass for group-by keys.
+
+## E9 — Kaggle replay reference
+
+The replay regression in `tests/test_preflight_replay.py` generates 200,000 orders with exactly
+129,376 rows on `user_id=1` (64.688%), a 5,000-row users/regions table, an outer join, region
+aggregation, sort/limit, and a UDF containing a `pandas` import. It checks sizing at 8 MB and
+64 MiB budgets, estimate stability at 1%, 2%, and 5% samples, the recommended budget against
+measured heap, and sorted row equality with optimizer rewrites enabled and disabled.
+
+The following before/after numbers are the Kaggle run reported by the project author; they are
+reference measurements, not measurements from this Windows calibration session:
+
+| plan | median wall time | median Python heap peak |
+|---|---:|---:|
+| baseline | 3.818 s | 14,721,310 B |
+| optimized | 2.070 s | 4,469,976 B |
+| change | **1.85× faster** | **69.6% lower** |
+
+Telemetry attributed the change to a shuffle join and full sort in the baseline versus a
+broadcast join and Top-N in the optimized plan; neither run spilled, and both used one worker.
+
+## E10 — Independent hold-out calibration
+
+The first frozen-model attempt failed its thresholds: range coverage was 3/5 (need 5/5),
+point estimates within 2× were 2/5 (need 4/5), sample stability was 3/5 (need 5/5), and
+there were zero false `OPTIMAL` verdicts. Its process-mode case compared a worker-aware
+estimate with driver-only `tracemalloc`, so the process measurement was corrected to aggregate
+process-tree RSS delta. The 1.04 correction above was then selected only from the original
+12-shape matrix; no hold-out values were used to tune estimator constants.
+
+The one permitted post-retuning hold-out run used model 0.3.2 and still missed the targets:
+range coverage 4/5 (need 5/5), point estimates within 2× 3/5 (need 4/5), stability 4/5
+(need 5/5), and zero false `OPTIMAL` verdicts. No further tuning was done against these
+hold-out results.
+
+| hold-out shape | estimate (MB) | range (MB) | actual (MB) | estimate / actual |
+|---|---:|---:|---:|---:|
+| wide strings, chunk 256 (heap) | 15.45 | 6.19–38.53 | 19.94 | 0.77× |
+| Zipf s=1.1, chunk 2048 (heap) | 2.86 | 1.15–7.13 | 1.81 | 1.57× |
+| Zipf s=1.1, chunk 10000 (heap) | 9.83 | 3.81–25.39 | 3.90 | 2.52× |
+| Zipf s=1.1, chunk 16384 (heap) | 16.11 | 6.24–41.60 | 5.68 | 2.84× |
+| Zipf s=1.1, 2 process workers (RSS delta) | 52.00 | 50.29–56.27 | 52.24 | 1.00× |
+
+These are disclosed calibration failures, not performance or sizing guarantees. In particular,
+larger chunks and Zipf-skewed aggregation remain areas where this analytical model needs
+improvement; the hold-out dataset remains untouched for any future calibration work.
