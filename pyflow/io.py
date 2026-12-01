@@ -141,6 +141,7 @@ def plan_scan(
 
 # ----------------------------- reading --------------------------------
 def _lines(f, start: int, end: int):
+    """Yield decoded physical lines in [start, end)."""
     f.seek(start)
     pos = start
     while pos < end:
