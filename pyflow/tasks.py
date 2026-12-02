@@ -23,7 +23,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from .aggregations import finalize, init_state, merge_into, partial_aggregate
+from .aggregations import AggTable, finalize, init_state, merge_into, partial_aggregate
 from .chunk import Chunk
 from .hashing import stable_hash, stable_hash1
 from . import io as pio
@@ -33,6 +33,8 @@ _PROTO = pickle.HIGHEST_PROTOCOL
 # Calibrated with tracemalloc on CPython 3.12 (str key, int/float states):
 #   346 B (1 key, 1 agg), 554 B (1,3), 490 B (2,2), 634 B (3,3)  =>  ~200 + 45*keys + 105*aggs
 _ENTRY_BASE, _ENTRY_PER_KEY, _ENTRY_PER_AGG = 200, 45, 105
+# Per-group cost for columnar AggTable (1 dict slot + parallel list slots, no tuple/list wrappers).
+_COL_ENTRY_BASE, _COL_ENTRY_PER_KEY, _COL_ENTRY_PER_AGG = 96, 24, 24
 
 
 # ----------------------------- data containers -------------------------
@@ -267,7 +269,18 @@ def _key_hashes(ch: Chunk, keys: list[str]) -> list[int]:
         raise KeyError(f"Unknown key column(s) {missing}; have {list(ch.columns)}")
     kc = [ch.columns[k] for k in keys]
     if len(kc) == 1:
-        return [stable_hash1(v) for v in kc[0]]
+        col = kc[0]
+        hcache: dict = {}
+        out: list[int] = []
+        append = out.append
+        for v in col:
+            h = hcache.get(v)
+            if h is None:
+                h = stable_hash1(v)
+                if len(hcache) < 4096:
+                    hcache[v] = h
+            append(h)
+        return out
     return [stable_hash(t) for t in zip(*kc)]
 
 
@@ -276,6 +289,14 @@ def _shuffle_rows(
 ) -> list[str]:
     """Hash-partition rows into nb buckets (keys=None -> round-robin)."""
     columns: list[str] | None = None
+    if nb == 1:
+        for ch in chunks:
+            if columns is None:
+                columns = list(ch.columns)
+            if ch.num_rows > 0:
+                sink.add(0, ch, ch.estimated_bytes(), ch.num_rows)
+        return columns or []
+
     acc: list[dict | None] = [None] * nb
     counts = [0] * nb
     rowno = offset
@@ -296,16 +317,24 @@ def _shuffle_rows(
         else:
             bidx = [h % nb for h in _key_hashes(ch, keys)]
         rowno += n
-        per: dict[int, list[int]] = {}
+        per: list[list[int]] = [[] for _ in range(nb)]
         for i, b in enumerate(bidx):
-            per.setdefault(b, []).append(i)
-        for b, idxs in per.items():
+            per[b].append(i)
+        ch_cols = ch.columns
+        for b, idxs in enumerate(per):
+            if not idxs:
+                continue
             d = acc[b]
             if d is None:
                 d = acc[b] = {c: [] for c in columns}
-            for c in columns:
-                col = ch.columns[c]
-                d[c].extend([col[i] for i in idxs])
+            if len(idxs) == 1:
+                idx0 = idxs[0]
+                for c in columns:
+                    d[c].append(ch_cols[c][idx0])
+            else:
+                for c in columns:
+                    col = ch_cols[c]
+                    d[c].extend(map(col.__getitem__, idxs))
             counts[b] += len(idxs)
             if counts[b] >= chunk_size:
                 emit(b)
@@ -316,23 +345,133 @@ def _shuffle_rows(
 
 
 def _agg_map(chunks, keys, specs, nb: int, sink: BucketSink, env: dict):
-    merged: dict = {}
-    entry = _ENTRY_BASE + _ENTRY_PER_KEY * len(keys) + _ENTRY_PER_AGG * len(specs)
+    chunk_iter = iter(chunks)
+    first = next(chunk_iter, None)
+    if first is None:
+        return
+
     budget = env.get("task_budget") if env["files"] else None
+    # Choose the combiner from a small sample: tuple-key aggregation is cheaper
+    # for low-cardinality data, while a scalar sum dict is compact for nearly
+    # unique single-key sums. The columnar table handles the remaining cases.
+    use_legacy = False
+    use_scalar_sum = False
+    if keys and first.num_rows >= 1024:
+        sample_n = min(2048, first.num_rows)
+        if len(keys) == 1:
+            sample = first.columns[keys[0]][:sample_n]
+        else:
+            sample = list(zip(*(first.columns[key][:sample_n] for key in keys)))
+        unique_ratio = len(set(sample)) / len(sample) if sample else 0.0
+        use_legacy = unique_ratio <= 0.5
+        use_scalar_sum = (
+            unique_ratio >= 0.9
+            and len(keys) == 1
+            and len(specs) == 1
+            and specs[0][1] != "*"
+            and specs[0][2] == "sum"
+        )
+
+    if use_scalar_sum:
+        merged: dict = {}
+        entry = _COL_ENTRY_BASE + _COL_ENTRY_PER_KEY + _COL_ENTRY_PER_AGG
+        key_name = keys[0]
+        value_name = specs[0][1]
+
+        def fold_scalar_sum(chunk):
+            key_col = chunk.columns[key_name]
+            value_col = chunk.columns[value_name]
+            for key, value in zip(key_col, value_col):
+                if key not in merged:
+                    merged[key] = None if value is None else 0 + value
+                elif value is not None:
+                    current = merged[key]
+                    merged[key] = 0 + value if current is None else current + value
+
+        def emit_scalar_sum():
+            if not merged:
+                return
+            per_keys: list[list] = [[] for _ in range(nb)]
+            per_values: list[list] = [[] for _ in range(nb)]
+            for key, value in merged.items():
+                bucket = stable_hash1(key) % nb
+                per_keys[bucket].append(key)
+                per_values[bucket].append(value)
+            for bucket, key_col in enumerate(per_keys):
+                if key_col:
+                    n_bucket = len(key_col)
+                    sink.add(
+                        bucket,
+                        ([key_col], [per_values[bucket]]),
+                        n_bucket * entry,
+                        n_bucket,
+                    )
+            merged.clear()
+
+        fold_scalar_sum(first)
+        for ch in chunk_iter:
+            fold_scalar_sum(ch)
+            if budget and len(merged) * entry > budget // 2:
+                emit_scalar_sum()
+        emit_scalar_sum()
+        return
+
+    if use_legacy:
+        merged: dict = {}
+        entry = _ENTRY_BASE + _ENTRY_PER_KEY * len(keys) + _ENTRY_PER_AGG * len(specs)
+
+        def emit_legacy():
+            if not merged:
+                return
+            per: dict[int, dict] = {}
+            for kt, st in merged.items():
+                per.setdefault(stable_hash(kt) % nb, {})[kt] = st
+            for b, d in per.items():
+                sink.add(b, d, len(d) * entry, len(d))
+            merged.clear()
+
+        partial_aggregate(first, keys, specs, into=merged)
+        for ch in chunk_iter:
+            partial_aggregate(ch, keys, specs, into=merged)
+            if budget and len(merged) * entry > budget // 2:
+                emit_legacy()
+        emit_legacy()
+        return
+
+    table = AggTable(keys, specs)
+    entry = _COL_ENTRY_BASE + _COL_ENTRY_PER_KEY * len(keys) + _COL_ENTRY_PER_AGG * len(specs)
 
     def emit():
-        if not merged:
+        ng = table.n_groups
+        if ng == 0:
             return
-        per: dict[int, dict] = {}
-        for kt, st in merged.items():
-            per.setdefault(stable_hash(kt) % nb, {})[kt] = st
-        for b, d in per.items():
-            sink.add(b, d, len(d) * entry, len(d))
-        merged.clear()
+        kcols = table.key_cols
+        scols = table.state_cols
+        if nb == 1:
+            sink.add(0, ([list(c) for c in kcols], [list(c) for c in scols]), ng * entry, ng)
+            table.clear()
+            return
+        per: list[list[int]] = [[] for _ in range(nb)]
+        if not keys:
+            per[0].extend(range(ng))
+        elif len(keys) == 1:
+            for gid, key in enumerate(kcols[0]):
+                per[stable_hash1(key) % nb].append(gid)
+        else:
+            for gid, key_tuple in enumerate(zip(*kcols)):
+                per[stable_hash(key_tuple) % nb].append(gid)
+        for b, gids in enumerate(per):
+            if not gids:
+                continue
+            kcols_b = [[col[gid] for gid in gids] for col in kcols]
+            scols_b = [[col[gid] for gid in gids] for col in scols]
+            sink.add(b, (kcols_b, scols_b), len(gids) * entry, len(gids))
+        table.clear()
 
-    for ch in chunks:
-        partial_aggregate(ch, keys, specs, into=merged)
-        if budget and len(merged) * entry > budget // 2:
+    table.fold_chunk(first)
+    for ch in chunk_iter:
+        table.fold_chunk(ch)
+        if budget and table.n_groups * entry > budget // 2:
             emit()  # map-side spill of the combiner table
     emit()
 
@@ -383,6 +522,17 @@ def sub_hash(h: int, k: int) -> int:
     return (((h * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF) >> 32) % k
 
 
+def _emit_agg_table(table: AggTable, chunk_size: int, sink: CollectSink):
+    cols = table.finalized_columns()
+    n = table.n_groups if (table.n_groups > 0 or table.keys) else 1
+    if n <= chunk_size:
+        sink.add(Chunk(cols, n))
+        return
+    for start in range(0, n, chunk_size):
+        end = min(start + chunk_size, n)
+        sink.add(Chunk({k: v[start:end] for k, v in cols.items()}, end - start))
+
+
 def _emit_agg(acc: dict, keys, specs, chunk_size: int, sink: CollectSink):
     names = list(keys) + [o for o, _c, _f in specs]
     if not keys and not acc:  # global aggregate over zero rows
@@ -413,18 +563,33 @@ def _merge_pairs(pairs, fns, acc: dict):
 
 
 def reduce_agg_task(blocks: list, keys, specs, env: dict, tag: str, pid: int = 0):
-    fns = [f for _o, _c, f in specs]
     total = sum(b.nbytes for b in blocks)
     budget = env.get("task_budget") if env["files"] else None
     sink = CollectSink(env, tag)
+    item_iter = (item for blk in blocks for item in blk.iter_items())
+    first_item = next(item_iter, None)
+
+    def all_items():
+        if first_item is not None:
+            yield first_item
+        yield from item_iter
+
+    legacy_input = isinstance(first_item, dict)
     try:
         if budget and total > budget and keys:  # no keys => O(1) state, never spill
             k = max(2, math.ceil(total / budget))
             paths = [new_path(env, f"{tag}-g{i}") for i in range(k)]
-            fhs = [open(p, "wb") for p in paths]
+            fhs = [open(path, "wb") for path in paths]
             bufs: list[list] = [[] for _ in range(k)]
-            entry = _ENTRY_BASE + _ENTRY_PER_KEY * len(keys) + _ENTRY_PER_AGG * len(specs)
-            max_buffered = max(64, budget // entry)  # total across ALL sub-buffers
+            if legacy_input:
+                entry = _ENTRY_BASE + _ENTRY_PER_KEY * len(keys) + _ENTRY_PER_AGG * len(specs)
+            else:
+                entry = (
+                    _COL_ENTRY_BASE
+                    + _COL_ENTRY_PER_KEY * len(keys)
+                    + _COL_ENTRY_PER_AGG * len(specs)
+                )
+            max_buffered = max(64, budget // entry)
             buffered = 0
 
             def flush_all():
@@ -435,31 +600,105 @@ def reduce_agg_task(blocks: list, keys, specs, env: dict, tag: str, pid: int = 0
                         bufs[j] = []
                 buffered = 0
 
-            for blk in blocks:
-                for d in blk.iter_items():
-                    for kt, st in d.items():
-                        bufs[sub_hash(stable_hash(kt), k)].append((kt, st))
+            single_key = len(keys) == 1
+            for item in all_items():
+                if isinstance(item, tuple):
+                    kcols_b, scols_b = item
+                    n_b = len(kcols_b[0]) if kcols_b else 0
+                    if n_b == 0:
+                        continue
+                    per_sub: list[list[int]] = [[] for _ in range(k)]
+                    if single_key:
+                        for idx, key in enumerate(kcols_b[0]):
+                            per_sub[sub_hash(stable_hash1(key), k)].append(idx)
+                    else:
+                        for idx, key_tuple in enumerate(zip(*kcols_b)):
+                            per_sub[sub_hash(stable_hash(key_tuple), k)].append(idx)
+                    for j, idxs in enumerate(per_sub):
+                        if idxs:
+                            bufs[j].append(
+                                (
+                                    [[col[i] for i in idxs] for col in kcols_b],
+                                    [[col[i] for i in idxs] for col in scols_b],
+                                )
+                            )
+                            buffered += len(idxs)
+                    if buffered >= max_buffered:
+                        flush_all()
+                else:
+                    for key_tuple, state in item.items():
+                        key_hash = (
+                            stable_hash1(key_tuple[0]) if single_key else stable_hash(key_tuple)
+                        )
+                        bufs[sub_hash(key_hash, k)].append((key_tuple, state))
                         buffered += 1
                         if buffered >= max_buffered:
                             flush_all()
             flush_all()
             for fh in fhs:
                 fh.close()
-            for p in paths:  # one sub-bucket in memory at a time
-                acc: dict = {}
-                for pairs in iter_pickles(p):
-                    _merge_pairs(pairs, fns, acc)
-                if acc:
-                    _emit_agg(acc, keys, specs, env["chunk_size"], sink)
-                _rm(p)
-            if sink.nrows == 0:  # nothing at all: emit schema chunk once
-                _emit_agg({}, keys, specs, env["chunk_size"], sink)
+
+            fns = [fn for _o, _c, fn in specs]
+            for path in paths:  # one sub-bucket in memory at a time
+                acc = {} if legacy_input else AggTable(keys, specs)
+                for batch in iter_pickles(path):
+                    for entry in batch:
+                        if isinstance(entry[0], list):
+                            if isinstance(acc, dict):
+                                table = AggTable(keys, specs)
+                                table.merge_legacy_pairs(acc.items())
+                                acc = table
+                            acc.merge_batch(entry[0], entry[1])
+                        elif isinstance(acc, dict):
+                            _merge_pairs([entry], fns, acc)
+                        else:
+                            acc.merge_legacy_pairs([entry])
+                if isinstance(acc, dict):
+                    if acc:
+                        _emit_agg(acc, keys, specs, env["chunk_size"], sink)
+                elif acc.n_groups > 0:
+                    _emit_agg_table(acc, env["chunk_size"], sink)
+                _rm(path)
+            if sink.nrows == 0:
+                if legacy_input:
+                    _emit_agg({}, keys, specs, env["chunk_size"], sink)
+                else:
+                    _emit_agg_table(AggTable(keys, specs), env["chunk_size"], sink)
         else:
-            acc = {}
-            for blk in blocks:
-                for d in blk.iter_items():
-                    _merge_pairs(d.items(), fns, acc)
-            _emit_agg(acc, keys, specs, env["chunk_size"], sink)
+            items = iter(all_items())
+            first = next(items, None)
+            if first is None:
+                _emit_agg_table(AggTable(keys, specs), env["chunk_size"], sink)
+            elif isinstance(first, dict):
+                fns = [fn for _o, _c, fn in specs]
+                acc = {}
+                _merge_pairs(first.items(), fns, acc)
+                table = None
+                for item in items:
+                    if isinstance(item, dict):
+                        if table is None:
+                            _merge_pairs(item.items(), fns, acc)
+                        else:
+                            table.merge_legacy_dict(item)
+                    else:
+                        if table is None:
+                            table = AggTable(keys, specs)
+                            table.merge_legacy_pairs(acc.items())
+                            acc = None
+                        table.merge_batch(item[0], item[1])
+                if table is None:
+                    _emit_agg(acc, keys, specs, env["chunk_size"], sink)
+                else:
+                    _emit_agg_table(table, env["chunk_size"], sink)
+            else:
+                acc = AggTable(keys, specs)
+                acc.merge_batch(first[0], first[1])
+                for item in items:
+                    if isinstance(item, tuple):
+                        acc.merge_batch(item[0], item[1])
+                    else:
+                        acc.merge_legacy_dict(item)
+                _emit_agg_table(acc, env["chunk_size"], sink)
     except BaseException:
         sink.abort()
         raise
@@ -503,11 +742,23 @@ def _join_inmem(
     if single:
         for j, v in enumerate(bk[0]):
             if v is not None:
-                index.setdefault(v, []).append(j)
+                prev = index.get(v)
+                if prev is None:
+                    index[v] = j
+                elif type(prev) is int:
+                    index[v] = [prev, j]
+                else:
+                    prev.append(j)
     else:
         for j, t in enumerate(zip(*bk)):
             if None not in t:
-                index.setdefault(t, []).append(j)
+                prev = index.get(t)
+                if prev is None:
+                    index[t] = j
+                elif type(prev) is int:
+                    index[t] = [prev, j]
+                else:
+                    prev.append(j)
 
     rout = [(rename[c], build.columns[c]) for c in rcols if c not in on] if not swap else None
     emitted = False
@@ -546,11 +797,17 @@ def _join_inmem(
         bidx: list = []
         for i, k in enumerate(keyiter):
             m = None if (k is None if single else None in k) else index.get(k)
-            if m:
-                pidx.extend([i] * len(m))
-                bidx.extend(m)
-                if track_right:
-                    matched_r.update(m)
+            if m is not None:
+                if type(m) is int:
+                    pidx.append(i)
+                    bidx.append(m)
+                    if track_right:
+                        matched_r.add(m)
+                else:
+                    pidx.extend([i] * len(m))
+                    bidx.extend(m)
+                    if track_right:
+                        matched_r.update(m)
             elif how in ("left", "outer") and not swap:
                 pidx.append(i)
                 bidx.append(None)
