@@ -523,12 +523,8 @@ def test_run_ai_audit_uses_bounded_mocked_local_pipeline():
     transformers.pipeline.assert_called_once_with("text-generation", model="test/local-model")
     messages = generator.call_args.args[0]
     assert [message["role"] for message in messages] == ["system", "user"]
-    assert messages[0]["content"] == (
-        "You are PyFlow's distributed query engine advisor. Give 3 concise bullet points: "
-        "(1) Blocking issue or Bottleneck & Memory Risk, (2) Cluster/Config Fix, and "
-        "(3) Pipeline/UDF Fix. Never overrule deterministic blocking issues or claim a "
-        "blocked job is safe. Do not invent facts or pandas code."
-    )
+    assert "Deterministic Preflight owns all severity labels" in messages[0]["content"]
+    assert "never change the sizing verdict" in messages[0]["content"]
     assert generator.call_args.kwargs["max_new_tokens"] == 220
     assert generator.call_args.kwargs["do_sample"] is False
     assert generator.call_args.kwargs["return_full_text"] is False
