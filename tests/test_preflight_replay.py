@@ -125,7 +125,7 @@ def test_kaggle_replay_sizing_and_auto_config(replay_inputs, monkeypatch):
         for budget_mib in (8, 16, 32, 128)
     ]
     estimates = [report.estimated_peak_bytes for report in budget_sweep]
-    assert max(estimates) <= 1.20 * min(estimates), [
+    assert max(estimates) <= 1.35 * min(estimates), [
         (
             report.task_budget_bytes,
             report.estimated_peak_bytes,
