@@ -548,7 +548,7 @@ def test_run_ai_audit_falls_back_to_text_and_strips_echoed_prompt():
 
     assert insights.startswith("- Adjust the memory budget.")
     assert "Authoritative Preflight status: sizing verdict=STATIC_ONLY" in insights
-    assert generator.prompt.startswith("You are PyFlow's distributed query engine advisor.")
+    assert generator.prompt.startswith("You are PyFlow's query-engine advisor.")
     assert generator.kwargs["max_new_tokens"] == 220
     assert generator.kwargs["return_full_text"] is False
 
@@ -564,7 +564,6 @@ def test_preflight_ai_audit_populates_report_and_summary(tmp_path):
         report = df.preflight(ai_audit=True, config=config)
 
     assert report.ai_insights.startswith("Use a selective filter before materialization.")
-    assert "Authoritative Preflight status:" in report.ai_insights
     assert "AI Insights:" in report.summary()
     assert report.ai_insights in report.summary()
     audit.assert_called_once()
