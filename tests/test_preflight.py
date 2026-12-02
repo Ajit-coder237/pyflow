@@ -519,7 +519,8 @@ def test_run_ai_audit_uses_bounded_mocked_local_pipeline():
     with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
         insights = run_ai_audit(report, model_id="test/local-model")
 
-    assert insights == "Use a selective join key."
+    assert insights.startswith("Use a selective join key.")
+    assert "Authoritative Preflight status: sizing verdict=STATIC_ONLY" in insights
     transformers.pipeline.assert_called_once_with("text-generation", model="test/local-model")
     messages = generator.call_args.args[0]
     assert [message["role"] for message in messages] == ["system", "user"]
@@ -545,7 +546,8 @@ def test_run_ai_audit_falls_back_to_text_and_strips_echoed_prompt():
     with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
         insights = run_ai_audit(PreflightReport())
 
-    assert insights == "- Adjust the memory budget."
+    assert insights.startswith("- Adjust the memory budget.")
+    assert "Authoritative Preflight status: sizing verdict=STATIC_ONLY" in insights
     assert generator.prompt.startswith("You are PyFlow's distributed query engine advisor.")
     assert generator.kwargs["max_new_tokens"] == 220
     assert generator.kwargs["return_full_text"] is False
@@ -561,7 +563,8 @@ def test_preflight_ai_audit_populates_report_and_summary(tmp_path):
     ) as audit:
         report = df.preflight(ai_audit=True, config=config)
 
-    assert report.ai_insights == "Use a selective filter before materialization."
+    assert report.ai_insights.startswith("Use a selective filter before materialization.")
+    assert "Authoritative Preflight status:" in report.ai_insights
     assert "AI Insights:" in report.summary()
     assert report.ai_insights in report.summary()
     audit.assert_called_once()
