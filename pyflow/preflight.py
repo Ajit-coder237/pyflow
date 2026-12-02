@@ -81,6 +81,8 @@ class PreflightReport:
     num_workers: int | None = None
     ai_insights: str | None = None
     recommended_config: PyFlowConfig | None = None
+    blocking_issues: list[str] = field(default_factory=list)
+    additional_estimates: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self):
         verdicts = {"STATIC_ONLY", "TOO_SMALL", "OPTIMAL", "OVER_PROVISIONED", "UNCERTAIN"}
@@ -114,6 +116,12 @@ class PreflightReport:
             value = getattr(self, name)
             if value is not None and value < 0:
                 raise ValueError(f"{name} must be non-negative or None")
+        if any(
+            not isinstance(name, str) or not name
+            or isinstance(value, bool) or not isinstance(value, int) or value < 0
+            for name, value in self.additional_estimates.items()
+        ):
+            raise ValueError("additional_estimates must map non-empty names to non-negative integers")
         if self.sample_fanout_ratio is not None and (
             not math.isfinite(self.sample_fanout_ratio) or self.sample_fanout_ratio < 0.0
         ):
@@ -157,6 +165,12 @@ class PreflightReport:
             )
         if self.estimated_rss_bytes is not None:
             lines.append(f"Estimated peak RSS: {_format_bytes(self.estimated_rss_bytes)}")
+        if self.additional_estimates:
+            lines.append("Additional workload estimates (heuristic):")
+            lines.extend(
+                f"  {name}: {_format_bytes(value)}"
+                for name, value in sorted(self.additional_estimates.items())
+            )
         if self.sample_rows_in is not None and self.sample_rows_out is not None:
             sample = (
                 f"Sample rows: {self.sample_rows_in:,} input -> {self.sample_rows_out:,} output"
@@ -184,6 +198,11 @@ class PreflightReport:
             deps = stage["depends_on"]
             dep_text = f"; depends on {deps}" if deps else ""
             lines.append(f"  Stage {stage['stage_id']}: {operators}{suffix}{dep_text}")
+        lines.append("Blocking issues:")
+        if self.blocking_issues:
+            lines.extend(f"  - {issue}" for issue in self.blocking_issues)
+        else:
+            lines.append("  (none)")
         lines.append("Warnings:")
         if self.warnings:
             lines.extend(f"  - {warning}" for warning in self.warnings)
@@ -218,6 +237,18 @@ class PreflightReport:
 
     def __str__(self) -> str:
         return self.summary()
+
+
+class PreflightBlockedError(RuntimeError):
+    """Raised when deterministic preflight policy blocks job execution."""
+
+    def __init__(self, report: PreflightReport, blockers: list[str]):
+        self.report = report
+        self.blockers = list(dict.fromkeys(blockers))
+        message = "PyFlow preflight blocked execution:\n" + "\n".join(
+            f"- {item}" for item in self.blockers
+        )
+        super().__init__(message)
 
 
 def _attribute_path(node: ast.AST) -> str | None:
@@ -372,11 +403,17 @@ def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> P
     optimized = optimize(plan)
     warnings: list[str] = []
     warning_set: set[str] = set()
+    blocking_issues: list[str] = []
 
     def warn(message: str) -> None:
         if message not in warning_set:
             warning_set.add(message)
             warnings.append(message)
+
+    def block(message: str) -> None:
+        if message not in blocking_issues:
+            blocking_issues.append(message)
+        warn(message)
 
     schema_cache: dict[int, list[str] | None] = {}
 
@@ -389,7 +426,7 @@ def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> P
             try:
                 columns, _ = read_header(node.path, node.delimiter)
             except (OSError, UnicodeError, csv.Error, TypeError) as exc:
-                warn(f"Could not inspect CSV header for {node.path!r}: {exc}")
+                block(f"Could not inspect CSV header for {node.path!r}: {exc}")
                 columns = None
             result = columns
         elif isinstance(node, (Filter, Limit, Repartition, Sort, TopN, Distinct)):
@@ -426,7 +463,7 @@ def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> P
             return
         missing = sorted(set(references) - set(schema))
         if missing:
-            warn(f"{context} references missing column(s): {', '.join(missing)}.")
+            block(f"{context} references missing column(s): {', '.join(missing)}.")
 
     def check_schema_and_risks(node: PlanNode, filter_above: bool = False) -> None:
         if isinstance(node, Project):
@@ -533,6 +570,7 @@ def analyze_plan_static(plan: PlanNode, config: PyFlowConfig | None = None) -> P
         completion_confidence=_completion_confidence(stages, warnings, udf_issues),
         task_budget_bytes=task_budget,
         num_workers=workers,
+        blocking_issues=blocking_issues,
     )
 
 
@@ -1218,6 +1256,8 @@ def run_sample_preflight(
         raise TypeError("stats must be a bool")
 
     report = analyze_plan_static(plan, config)
+    if report.blocking_issues:
+        return report
     optimized = optimize(plan)
     scans = [node for node in _iter_nodes(optimized) if isinstance(node, ScanCSV)]
     if not scans:
@@ -1307,6 +1347,7 @@ def run_sample_preflight(
             use_processes=False,
             telemetry_path=None,
             shuffle_dir=sample_dir,
+            preflight_enabled=False,
         )
         with Executor(config=sample_config) as executor:
             _warmup_executor(executor, sample_dir)
@@ -1482,6 +1523,7 @@ def _auto_config_with_report(
         use_processes=False,
         memory_budget_bytes=None,
         telemetry_path=None,
+        preflight_enabled=False,
     )
     report = run_sample_preflight(plan, probe_config, sample_fraction)
     estimated_high = (

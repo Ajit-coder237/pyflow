@@ -5,7 +5,7 @@ from .dataframe import DataFrame, GroupByFrame, stop
 from .executor import Executor
 from .distributed import WorkerServer, RemoteScheduler
 from .scheduler import LocalScheduler, Task, TaskResult
-from .preflight import PreflightReport
+from .preflight import PreflightBlockedError, PreflightReport
 
 __version__ = "0.3.0"
 __all__ = [
@@ -22,4 +22,5 @@ __all__ = [
     "Task",
     "TaskResult",
     "PreflightReport",
+    "PreflightBlockedError",
 ]

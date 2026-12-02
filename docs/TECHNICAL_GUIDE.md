@@ -219,6 +219,21 @@ Records include status, optimized operator counts, chosen join strategy, output 
 spill metrics, task timings, and worker/budget settings. With `telemetry_path=None`, the
 engine skips the telemetry file work.
 
+### Deterministic execution gate
+
+Set `PyFlowConfig(preflight_enabled=True)` to enforce preflight automatically before
+`Executor.eval()` and `Executor.count()`. The gate runs static checks and, when configured,
+a bounded sample. Missing source files and known missing-column references are explicit
+blocking issues. A `TOO_SMALL` memory verdict blocks execution; `UNCERTAIN` and
+`STATIC_ONLY` are blocked according to the configured policy. A blocked job raises
+`PreflightBlockedError`, which carries the complete report and blocker list. The report
+cache is keyed by the plan, input file metadata, and engine configuration so changed inputs
+or settings trigger a fresh check.
+
+The gate is opt-in for backwards compatibility. The local sample executor disables the gate
+for its own probe tasks to avoid recursion. AI-generated text is never used as the gate's
+decision source.
+
 ### Optional local LLM auditor
 
 `ai_audit=True` calls the optional auditor in `ai_auditor.py`. Install it with
@@ -261,6 +276,7 @@ grouped with their parent function rather than documented line by line.
 
 ### Advisor, tests, and benchmarks
 
+| `pyflow/ml/` | `DecisionTreeClassifier`, `RandomForestClassifier`, `Pipeline`, `PipelineModel`, `train_test_split()` | Experimental pure-Python classification library. Independent tree fitting is scheduled through PyFlow; MLlib 0.1 collects the training dataset on the driver. See [MLLIB.md](MLLIB.md). |
 | File/folder | Main classes/functions | Responsibility |
 |---|---|---|
 | [`pyflow/preflight.py`](../pyflow/preflight.py) | `PreflightReport`, `analyze_plan_static()`, `inspect_udf_callable()`, `extract_udf_sources()`, `run_sample_preflight()`, `_model_components()`, `auto_config()` | Static checks, sample construction/execution, memory-range model, UDF checks, and rules-based config recommendation. |
@@ -345,8 +361,9 @@ grouped with their parent function rather than documented line by line.
   JSONL execution telemetry.
 - Static preflight analysis, sampled memory estimates with ranges, a rules-based
   `auto_config()`, optional local AI explanations, and distinct-count statistics.
-- The full test suite passed **208 tests** during the S0.1 closeout validation. See
-  [`docs/VALIDATION.md`](VALIDATION.md) for what the tests cover.
+- The S0.1 closeout suite passed **208 tests**; the S0.2 preflight/MLlib branch now
+  passes **241 tests** on Windows. See [`docs/VALIDATION.md`](VALIDATION.md) for the
+  current runtime, validation commands, methodology, and defects caught.
 
 ### Measured results and honest caveats
 

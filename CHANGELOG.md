@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Opt-in preflight execution gate on Executor.eval()/count(): deterministic schema/source
+  blockers, sampled memory-budget decisions, explicit PreflightBlockedError reports, and
+  source/config fingerprinting so cached approvals are invalidated when inputs change.
+- AI auditor prompts now include deterministic blocking issues and rules-based configuration
+  recommendations; the model is explicitly instructed not to override execution blockers.
+- Experimental PyFlow MLlib 0.1: pure-Python CART and RandomForestClassifier, deterministic
+  train/test splitting, scheduler-backed independent tree training, predictions, classification
+  metrics, feature importance, and a minimal Pipeline API. Preflight also estimates retained
+  trees and concurrent worker workspaces before full data collection when feature columns are explicit.
+- Streamlit demo workflows for preflight enforcement, optional AI auditing, and a live
+  process-worker Random Forest experiment; see docs/MLLIB.md for current boundaries.
 - Plain-language technical guide covering the public API, execution flow, module map,
   measured progress, and known limitations.
 - Preflight memory sizing now reports calibrated low/high peak estimates, dominant stage
