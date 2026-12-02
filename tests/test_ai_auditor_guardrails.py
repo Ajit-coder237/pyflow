@@ -54,4 +54,5 @@ def test_ai_output_preserves_real_deterministic_blockers():
     with patch.dict(sys.modules, {"torch": types.ModuleType("torch"), "transformers": transformers}):
         insights = run_ai_audit(report, model_id="test/local-model")
 
-    assert insights == "- Check the missing column before proceeding."
+    assert insights.startswith("- Check the missing column before proceeding.")
+    assert "deterministic blocking issues=Project references missing column: customer_id." in insights
