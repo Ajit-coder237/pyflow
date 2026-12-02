@@ -63,9 +63,6 @@ def _enforce_report_authority(insights: str, report: PreflightReport) -> str:
         if line.strip():
             kept_lines.append(line.strip())
 
-    if not removed_severity and not removed_udf_shortcut:
-        return insights.strip()
-
     if report.blocking_issues:
         blockers = "; ".join(report.blocking_issues)
     else:
