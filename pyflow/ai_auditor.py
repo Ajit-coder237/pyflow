@@ -26,7 +26,7 @@ _MISSING_DEPENDENCY = (
 # Generated text is advisory and untrusted. Remove complete lines that try to
 # assign execution severity; the authoritative classification is appended below.
 _SEVERITY_CLAIM = re.compile(
-    r"\b(block(?:ing|er|ed)?|critical|fatal|unsafe|safe to (?:run|execute)|"
+    r"\b(block(?:ing|er|ed)?|critical(?:ly)?|fatal|unsafe|safe|"
     r"no (?:memory )?risk)\b",
     re.IGNORECASE,
 )
