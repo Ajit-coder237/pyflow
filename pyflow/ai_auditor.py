@@ -51,11 +51,9 @@ def _format_bytes(value: int | float | None) -> str:
 def _enforce_report_authority(insights: str, report: PreflightReport) -> str:
     """Keep generated advice from contradicting deterministic Preflight findings."""
     kept_lines = []
-    removed_severity = False
     removed_udf_shortcut = False
     for line in insights.splitlines():
         if _SEVERITY_CLAIM.search(line):
-            removed_severity = True
             continue
         if _BAD_UDF_SHORTCUT.search(line):
             removed_udf_shortcut = True
