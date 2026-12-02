@@ -55,6 +55,16 @@ def run_random_forest_demo(
             preflight_block_on_uncertain=True,
             preflight_require_sizing=True,
         )
+        import inspect
+        import pyflow
+        from dataclasses import fields
+
+        print("=== PYFLOW DEPLOYMENT DIAGNOSTICS ===")
+        print("PyFlow imported from:", pyflow.__file__)
+        print("Config source:", inspect.getfile(PyFlowConfig))
+        print("Config fields:", [f.name for f in fields(PyFlowConfig)])
+        print("Config signature:", inspect.signature(PyFlowConfig))
+        print("=====================================")
         data = DataFrame.read_csv(str(path), config=config)
         pipeline = Pipeline(
             stages=[
