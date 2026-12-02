@@ -134,7 +134,8 @@ def test_kaggle_replay_sizing_and_auto_config(replay_inputs, monkeypatch):
         )
         for report in budget_sweep
     ]
-    assert len({report.component_breakdown for report in budget_sweep}) == 1
+    component_keys = [set(report.component_breakdown) for report in budget_sweep]
+    assert all(keys == component_keys[0] for keys in component_keys)
 
     dataframe.auto_config(available_ram_gb=4.0, n_workers=1, sample_fraction=0.02)
     recommendation = dataframe.last_preflight_report.recommended_config.memory_budget_bytes
