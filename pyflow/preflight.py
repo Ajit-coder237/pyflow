@@ -1342,9 +1342,13 @@ def run_sample_preflight(
 
         sample_plan = _build_sample_plan(optimized, sample_paths, 1)
         larger_plan = _build_sample_plan(optimized, sample_paths, 2)
+        # Calibration must not inherit the user's memory budget: Executor
+        # changes CSV chunk sizes under a budget, which would make the measured
+        # bytes-per-row (and therefore the workload estimate) budget-dependent.
         sample_config = config.copy(
             n_workers=1,
             use_processes=False,
+            memory_budget_bytes=None,
             telemetry_path=None,
             shuffle_dir=sample_dir,
             preflight_enabled=False,
@@ -1377,11 +1381,16 @@ def run_sample_preflight(
                 low_bpr = bytes_per_row * 0.5
                 high_bpr = bytes_per_row * 2.0
 
+            # Estimate unconstrained workload demand independently of the
+            # configured budget. The original config is retained below for the
+            # sizing verdict; applying its budget here would cap modeled buffers
+            # and make the estimate move when only the budget changes.
+            estimation_config = config.copy(memory_budget_bytes=None)
             model_range, component_breakdown, dominant = _model_components(
                 executor,
                 larger_plan,
                 optimized,
-                config,
+                estimation_config,
                 source_info,
                 total_rows,
                 sample_fraction_large,

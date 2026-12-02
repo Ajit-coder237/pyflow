@@ -114,6 +114,29 @@ def test_kaggle_replay_sizing_and_auto_config(replay_inputs, monkeypatch):
         low <= actual_peak <= high or 0.5 <= middle_budget.estimated_peak_bytes / actual_peak <= 2.0
     )
 
+    # The memory budget controls the verdict, not the unconstrained workload
+    # demand estimate. Changing only the budget must not materially change the
+    # calibration or modeled peak for the same plan and sample fraction.
+    budget_sweep = [
+        dataframe.preflight(
+            sample_fraction=0.02,
+            config=base_config.copy(memory_budget_bytes=budget_mib << 20),
+        )
+        for budget_mib in (8, 16, 32, 128)
+    ]
+    estimates = [report.estimated_peak_bytes for report in budget_sweep]
+    assert max(estimates) <= 1.35 * min(estimates), [
+        (
+            report.task_budget_bytes,
+            report.estimated_peak_bytes,
+            report.component_breakdown,
+            report.estimated_peak_range,
+        )
+        for report in budget_sweep
+    ]
+    component_keys = [set(report.component_breakdown) for report in budget_sweep]
+    assert all(keys == component_keys[0] for keys in component_keys)
+
     dataframe.auto_config(available_ram_gb=4.0, n_workers=1, sample_fraction=0.02)
     recommendation = dataframe.last_preflight_report.recommended_config.memory_budget_bytes
     assert recommendation <= 8 * actual_peak
